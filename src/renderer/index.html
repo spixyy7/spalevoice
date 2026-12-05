@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- connect-src carries http://ipc.localhost because that is where the host
+         bridge lives. Tauri tries a custom-protocol fetch first and falls back
+         to postMessage when it is refused; the CSP was refusing it, so every
+         page load spent its first calls on a fetch that could never succeed and
+         filled the log with "IPC custom protocol failed". Electron had no such
+         origin, which is why the line did not need it before. -->
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://localhost:* ws://localhost:* http://ipc.localhost;" />
+    <title>SpaleVoice</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,268 @@
+/* ─── Launch splash ───────────────────────────────────────────────────────────
+   A 380x196 plate centred in a 440x280 transparent, click-through window, on
+   screen for about a second while the engine comes up.
+
+   Three things on it, left-aligned: the app's tile with its name beside it, the
+   voice line, and one line of status with the version opposite. The voice line
+   is the progress — see SplashApp.tsx — and it is the only thing that moves
+   once the plate has arrived.
+
+   No colour. --sv-signal means live input, and no sound has entered the machine
+   yet, so the plate is graphite from the first frame to the last.
+
+   TWO TRAPS, both from real bugs, are designed around here:
+     • The plate leaves 30px of transparent margin left and right and 42px top
+       and bottom, and that margin is the ENTIRE shadow budget. A shadow that
+       reaches past the window edge is sliced off and reads as a grey SQUARE, so
+       the plate declares its own shadow (--sv-splash-plate-shadow) instead of
+       using the global --sv-plate-shadow. Reach is offset + blur.
+     • No backdrop-filter anywhere: on a transparent window it renders as a grey
+       box over browsers and video.
+
+   MOTION. One entrance, about half a second: the plate lands, the bars rise
+   left to right, the name and status resolve. After that the unlit bars breathe
+   while the engine is still starting — the one loop, for the same reason the
+   processing spinner is allowed one: it reports work in flight, and a cold
+   first launch can take five seconds, during which a still plate looks hung.
+   At "ready" every bar is lit and nothing moves at all.
+
+   SCOPING. main.tsx imports every role's app, so this stylesheet is present in
+   the settings, bubble and popup windows too. Every selector below is therefore
+   anchored to .sv-splash — no bare html/body/#root rules. */
+
+.sv-splash {
+  /* The choreography, named once rather than sprinkled through the rules. */
+  --sv-splash-plate-in: 200ms;        /*   0 → 200  plate arrives              */
+  --sv-splash-id-at: 90ms;            /*  90 → 280  tile and name resolve      */
+  --sv-splash-bars-at: 150ms;         /* 150 → 610  30 bars rise, 12ms apart   */
+  --sv-splash-bar-in: 260ms;
+  --sv-splash-bar-step: 12ms;
+  --sv-splash-foot-at: 260ms;
+  --sv-splash-out: 200ms;             /* < the host's FADE_OUT_MS (260)        */
+
+  /* x reach 22px (inside 30), y reach 12 + 22 = 34px (inside 42). */
+  --sv-splash-plate-shadow: 0 12px 22px rgba(0, 0, 0, 0.5);
+
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;               /* the window is click-through; do not fight it */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:root[data-theme="light"] .sv-splash {
+  --sv-splash-plate-shadow: 0 10px 22px rgba(40, 45, 55, 0.16);
+}
+
+/* ── The plate ────────────────────────────────────────────────────────────── */
+.sv-splash-plate {
+  width: 380px;
+  height: 196px;
+  padding: 26px 28px 20px;
+  display: flex;
+  flex-direction: column;
+  background: var(--sv-chassis);
+  border: 1px solid var(--sv-rule);
+  border-radius: 16px;
+  box-shadow: var(--sv-splash-plate-shadow);
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+
+:root[data-theme="light"] .sv-splash-plate { background: var(--sv-panel); }
+
+.sv-splash.is-live .sv-splash-plate {
+  animation: sv-splash-plate-in var(--sv-splash-plate-in) var(--sv-ease) forwards;
+}
+
+/* Must stay after the entry rule: same specificity, so source order decides. */
+.sv-splash.is-exit .sv-splash-plate {
+  animation: sv-splash-plate-out var(--sv-splash-out) var(--sv-ease) forwards;
+}
+
+/* ── Tile and name ────────────────────────────────────────────────────────── */
+.sv-splash-id {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  opacity: 0;
+}
+
+.sv-splash.is-live .sv-splash-id {
+  animation: sv-splash-fade-in var(--sv-t) var(--sv-ease) var(--sv-splash-id-at) forwards;
+}
+
+/* The taskbar icon, redrawn: a dark tile with the pale letter on it. The 22%
+   radius is the icon's own, measured off icons/icon.png. In the light theme the
+   tile stays dark — it is the icon, and the icon does not change with the
+   theme — so its colours are fixed rather than tokens. */
+.sv-splash-tile {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 22%;
+  background: #2A2D33;
+  border: 1px solid #3A3E46;
+  color: #F2F3F5;
+}
+
+.sv-splash-word {
+  font-family: var(--sv-font-display);
+  font-size: 23px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--sv-ink);
+}
+
+/* ── The voice line ───────────────────────────────────────────────────────── */
+/* The row itself is global (.sv-vline). Here: its place on the plate, the two
+   colours a bar can be, and how it arrives. */
+.sv-splash-line-of-voice {
+  margin-top: auto;                   /* the foot pins to the bottom, this sits on it */
+  height: 44px;
+  gap: 4px;
+}
+
+.sv-splash-line-of-voice i {
+  background: var(--sv-rule);
+  transform: scaleY(0.08);
+  /* A bar changes colour when its phase completes; the delay walks the change
+     across the row so a phase reads as arriving, not as switching on. */
+  transition: background-color 180ms var(--sv-ease);
+  transition-delay: calc(var(--i) * 9ms);
+}
+
+.sv-splash-line-of-voice i.on { background: var(--sv-ink); }
+
+.sv-splash.is-live .sv-splash-line-of-voice i {
+  animation: sv-splash-bar-in var(--sv-splash-bar-in) var(--sv-ease) forwards;
+  animation-delay: calc(var(--sv-splash-bars-at) + var(--i) * var(--sv-splash-bar-step));
+}
+
+/* Still starting: the bars not yet earned breathe, left to right. Two
+   animations, comma-separated, so the rise still plays and the breath takes
+   over after it. Gone the moment the last phase lands, because by then no bar
+   is unlit. */
+.sv-splash.is-live:not(.is-ready) .sv-splash-line-of-voice i:not(.on) {
+  animation:
+    sv-splash-bar-in var(--sv-splash-bar-in) var(--sv-ease) forwards,
+    sv-splash-wait 1500ms ease-in-out infinite;
+  animation-delay:
+    calc(var(--sv-splash-bars-at) + var(--i) * var(--sv-splash-bar-step)),
+    calc(700ms + var(--i) * 60ms);
+}
+
+/* ── Status and version ───────────────────────────────────────────────────── */
+.sv-splash-foot {
+  margin-top: 16px;
+  display: flex;
+  /* Centred, not baseline: the status line is absolutely positioned for the
+     crossfade, so its box has no baseline to offer and the version sat low. */
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  opacity: 0;
+}
+
+.sv-splash.is-live .sv-splash-foot {
+  animation: sv-splash-fade-in var(--sv-t) var(--sv-ease) var(--sv-splash-foot-at) forwards;
+}
+
+.sv-splash-status {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 16px;
+}
+
+/* Both the outgoing and incoming phase occupy the same box, so the swap is a
+   true crossfade and the plate never reflows. */
+.sv-splash-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  font-family: var(--sv-font-sans);
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--sv-ink-dim);
+}
+
+.sv-splash-line.is-in { animation: sv-splash-fade-in var(--sv-t) var(--sv-ease) both; }
+.sv-splash-line.is-out { animation: sv-splash-fade-out var(--sv-t) var(--sv-ease) both; }
+
+/* Reaching "ready" brightens the line one step. It stays colourless — the
+   program is up, but it still has not heard anything. */
+.sv-splash.is-ready .sv-splash-line.is-in { color: var(--sv-ink); }
+
+.sv-splash-version {
+  flex: none;
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--sv-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Keyframes ────────────────────────────────────────────────────────────── */
+@keyframes sv-splash-plate-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes sv-splash-plate-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(0.985); }
+}
+
+@keyframes sv-splash-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sv-splash-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes sv-splash-bar-in {
+  from { transform: scaleY(0.08); }
+  to { transform: none; }
+}
+
+@keyframes sv-splash-wait {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* ── Reduced motion ───────────────────────────────────────────────────────── */
+/* global.css already collapses every duration; it does not touch delays, and
+   bars that still arrive one by one over half a second are exactly the motion
+   this user asked not to see. Delays go, the breath goes, and every element
+   declares the finished state so the first frame is already the last one. */
+@media (prefers-reduced-motion: reduce) {
+  .sv-splash *,
+  .sv-splash *::before,
+  .sv-splash *::after {
+    animation-delay: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .sv-splash-plate { opacity: 1; transform: none; }
+  .sv-splash-id,
+  .sv-splash-foot { opacity: 1; }
+  .sv-splash-line-of-voice i { transform: none; }
+  .sv-splash.is-live:not(.is-ready) .sv-splash-line-of-voice i:not(.on) {
+    animation: none;
+  }
+}

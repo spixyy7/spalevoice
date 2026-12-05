@@ -1,0 +1,462 @@
+// ─── Shared types ────────────────────────────────────────────────────────────
+
+import type { UiLang } from './i18n';
+import type { MissingKey } from './models';
+export type { UiLang } from './i18n';
+export type { MissingKey, ModelProvider } from './models';
+
+/** Visual state of the floating bubble + engine. */
+export type VoiceBubbleState = 'idle' | 'recording' | 'processing' | 'success' | 'error';
+
+/** Forced dictation language. 'sr-en' = auto-detect (let the model decide);
+ *  'en' / 'sr' = force a single language hint for higher precision. */
+export type DictationLang = 'sr-en' | 'en' | 'sr' | 'zh';
+
+/** Result of a transcription round-trip. */
+export interface TranscribeResult {
+  text: string;
+  error?: string;
+  /** What the provider says this call cost, when it reports it. OpenRouter always
+   *  does; OpenAI direct does not. */
+  usage?: { seconds?: number; cost?: number };
+}
+
+/** Running spend and volume. Transcription is billed per minute of audio, so
+ *  without this the only way to know what dictation costs is to open the
+ *  provider's dashboard. Counting starts at `since` and is resettable. */
+export interface UsageStats {
+  since: number;      // epoch ms
+  segments: number;   // API calls made
+  seconds: number;    // audio seconds sent
+  cost: number;       // USD, summed from the provider's own figure
+  chars: number;      // characters of text produced
+}
+
+/** Result of a text-injection attempt. */
+export interface InjectResult {
+  ok: boolean;
+  error?: string;
+  /** How many characters actually reached the field. NOT the length of the text
+   *  handed in — injection normalises and collapses whitespace first — and it is
+   *  the only honest number to count backspaces from when a dictation is
+   *  cancelled and has to be taken back out. */
+  typed?: number;
+}
+
+/** State pushed engine→main→bubble. */
+export interface VoiceState {
+  state: VoiceBubbleState;
+  error?: string;
+}
+
+/** Public, secret-free config snapshot the renderer is allowed to see. The raw
+ *  API key NEVER crosses the bridge — only `hasKey`. */
+export interface PublicConfig {
+  hasKey: boolean;
+  /** Status from free key metadata and ordinary dictation; never a paid probe. */
+  apiStatus?: 'unknown' | 'key_valid' | 'check_unavailable' | 'working' | 'invalid_key' | 'quota_exceeded' | 'rate_limited'
+    | 'access_denied' | 'network_error' | 'service_error' | 'request_error';
+  /** ElevenLabs is a separate vendor with a separate key — a Scribe model is
+   *  unusable without it even when the OpenAI/OpenRouter key is set. */
+  hasElevenKey: boolean;
+  /** Which key the SELECTED model still needs, or null when it can run.
+   *
+   *  The engine has to ask this rather than work it out from `hasKey`, which is
+   *  what it used to do: it refused to open the microphone without an OpenAI
+   *  key, so Scribe was unreachable for anyone who had pasted an ElevenLabs key
+   *  instead, and a model running entirely on the person's own computer was
+   *  gated behind paying a vendor. Main knows the model and both keys; nobody
+   *  else has to guess. */
+  missingKey: MissingKey;
+  model: string;
+  /** Where the audio for the selected model actually goes. Decided by main,
+   *  the only side that can see the key prefix and the base URL: an `sk-or-`
+   *  key is OpenRouter whatever the URL says. The panel prints this word and
+   *  never works it out on its own. */
+  provider: 'local' | 'elevenlabs' | 'openrouter' | 'openai';
+  hotkey: string;
+  lang: DictationLang;
+  micId: string;
+}
+
+/** The window-role query param: ?role=engine|bubble|settings|popup|splash|… */
+export type WindowRole = 'engine' | 'bubble' | 'settings' | 'popup' | 'splash' | 'onboarding';
+
+/** What the launch splash is waiting on. Reported honestly — it never shows
+ *  progress the app hasn't actually made.
+ *    boot    — main is up, the engine renderer created but not loaded
+ *    engine  — the engine renderer has mounted and owns the microphone
+ *    ready   — everything is wired
+ *    dismiss — the window is being torn down; play the exit now
+ *  'ready' and 'dismiss' are separate because they are hundreds of milliseconds
+ *  apart: the engine typically reports ready at ~250ms but the splash is held
+ *  to MIN_VISIBLE_MS. Collapsing them makes the plate fade out early and then
+ *  sit there invisible. */
+export type SplashPhase = 'boot' | 'engine' | 'ready' | 'dismiss';
+
+// ─── User settings (premium utility) ─────────────────────────────────────────
+// The full, secret-free preference tree persisted to <userData>/config.json.
+// UserSettings is the MASTER; PublicConfig above is a lightweight projection of
+// it (+ hasKey) that the engine/bubble windows consume — those keep using
+// getConfig() unchanged, so the dictation pipeline is never disturbed.
+
+export type ThemePref = 'system' | 'light' | 'dark';
+/** toggle = click once / click again · hold = hold to talk.
+ *  There is deliberately no 'ptt': true global push-to-talk needs a native
+ *  key-up hook Electron's globalShortcut cannot provide, and the old 'ptt'
+ *  option silently behaved like 'hold'. A control that lies about what it does
+ *  is worse than one that isn't there. */
+export type RecordingMode = 'toggle' | 'hold';
+
+/** VAD trigger sensitivity. Low = only clear speech opens a segment (noisy room);
+ *  High = a quiet voice or a distant mic still registers. */
+export type MicSensitivity = 'low' | 'medium' | 'high';
+
+/** How hard the app cleans the room out of the audio before the model hears it.
+ *  This is SpaleVoice's own spectral denoiser, not the browser's — the browser
+ *  chain is tuned to make a phone call intelligible and measurably costs
+ *  recognition accuracy, which is why it is no longer offered.
+ *    off    — raw. Correct in a quiet room, and the best a model can be given.
+ *    light  — gentle subtraction. Removes steady hum, fans and hiss; a clean
+ *             recording comes out of it essentially unchanged.
+ *    strong — for a genuinely noisy room. Takes more of the noise and, with it,
+ *             a little of the quietest speech. */
+export type NoiseSuppression = 'off' | 'light' | 'strong';
+/** Which family the three cue sounds are drawn from. Every family answers
+ *  all three cues and keeps the same grammar — start rises, stop falls,
+ *  confirm is brighter than both — so this changes the voice, never the
+ *  meaning.
+ *    bridge — legacy storage key for the current Spale pitch-glide signal.
+ *    spale  — the struck-glass bell the product shipped with.
+ *    chime  — the same bell, opened out: longer tails, a wetter room.
+ *    click  — almost pitchless and gone in a tenth of a second. */
+export type CueSound = 'bridge' | 'spale' | 'chime' | 'click';
+/** What happens with the transcript: type it in / copy it / show a popup first. */
+export type OutputMode = 'insert' | 'clipboard' | 'popup';
+export type CloudPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'custom';
+
+/** Which monitor the bubble lives on.
+ *  `'primary'` — the main screen, whichever one Windows currently calls main.
+ *  `'cursor'`  — wherever the mouse is at the moment it is placed.
+ *  a number    — one specific display's id. Ids are not stable across reboots,
+ *                so `cloudDisplayKey` fingerprints the same monitor by geometry
+ *                and is used when the id no longer resolves. */
+export type CloudDisplay = 'primary' | 'cursor' | number;
+
+/** What this computer actually is, asked before offering to run a model on it. */
+export interface SystemCheck {
+  platform: string;
+  arch: string;
+  cpuName: string;
+  cpuCores: number;
+  totalRamGb: number;
+  freeRamGb: number;
+  /** Undefined when the filesystem would not say. */
+  freeDiskGb?: number;
+  modelsDir: string;
+}
+
+export interface ModelDownloadState {
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  /** Downloaded; an archive is being unpacked. Cannot be cancelled. */
+  unpacking?: boolean;
+}
+
+/** A model in the catalogue, with everything the panel needs to decide what to
+ *  offer: whether it is here, whether it is whole, and whether this machine
+ *  could run it if it were. */
+export interface LocalModelInfo {
+  id: string;
+  name: string;
+  bytes: number;
+  minRamGb: number;
+  note: string;
+  installed: boolean;
+  /** Set when the copy we found is not ours — already on the computer from a
+   *  whisper checkout, the Python package, or a folder of weights. Shown, and
+   *  never offered for deletion: it is not ours to remove. */
+  foreignPath?: string;
+  /** Present but the wrong size — offered as a repair, not a download. */
+  damaged: boolean;
+  enoughRam: boolean;
+  enoughDisk: boolean;
+  state: ModelDownloadState | null;
+  /** The download under way is a newer version replacing our copy, started by
+   *  the program's daily check rather than by a button. */
+  updating?: boolean;
+  /** Which program runs it. `whisper` needs the engine row above the list;
+   *  `sherpa` (Parakeet, Cohere) brings its own engine with the download. */
+  engine?: 'whisper' | 'sherpa';
+}
+
+/** The walk over every fixed drive for models and an engine kept anywhere on
+ *  the computer — the slow, complete answer to "I am sure I have it". */
+export interface ScanStatus {
+  running: boolean;
+  /** Folders visited: counting up while running, the final count afterwards. */
+  folders: number;
+  /** When the last walk finished (epoch ms), or null when there has never been one. */
+  at: number | null;
+  /** The last walk hit its time limit before the last drive was over. */
+  partial: boolean;
+  /** Where whisper.cpp was found outside our own folder, if anywhere. */
+  engine: string | null;
+  /** How many of the catalogue's models were found outside our own folder. */
+  models: number;
+  /** ggml models on the computer that are not in the catalogue, by path. */
+  others: string[];
+}
+
+/** One monitor, as the settings window needs to describe it. */
+export interface DisplayInfo {
+  id: number;
+  /** The monitor's own name where Windows supplies one. Internal panels often
+   *  report an empty string, so the UI must never rely on this alone. */
+  label: string;
+  primary: boolean;
+  internal: boolean;
+  bounds: { x: number; y: number; width: number; height: number };
+  scaleFactor: number;
+}
+
+export interface UserSettings {
+  // ── Voice input ──
+  model: string;
+  language: DictationLang;
+  micId: string;
+  recordingMode: RecordingMode;
+  removeFillers: boolean;
+  /** Keep the punctuation the model produced. Off strips it, for people who want
+   *  bare words. (The model punctuates either way — this only decides whether we
+   *  throw that away.) */
+  autoPunctuation: boolean;
+  /** Stop listening automatically after this many seconds of silence. 0 = never.
+   *  In toggle mode you will eventually walk away with the mic still open. */
+  autoStopSeconds: number;
+
+  // ── Accuracy ──
+  /** Names, jargon and product words the model keeps mangling. Sent to the model
+   *  as vocabulary biasing (a word list, not an instruction). */
+  customVocabulary: string;
+  /** Feed the tail of the current session's transcript back as context, so the
+   *  model sees continuity across VAD-split utterances. */
+  contextCarryover: boolean;
+  /** How hard to clean the room out of the audio before it is uploaded. Off by
+   *  default — a quiet room needs nothing, and nothing is what a model likes
+   *  best. Replaced `micProcessing`, which only switched the BROWSER's
+   *  call-tuned chain on and hurt accuracy whichever way it was set. */
+  noiseSuppression: NoiseSuppression;
+  /** How much energy it takes to open a segment. Raise it in a noisy room, lower
+   *  it for a quiet voice or a far-away mic. */
+  micSensitivity: MicSensitivity;
+
+  // ── Floating cloud ──
+  cloudEnabled: boolean;
+  cloudAlwaysOnTop: boolean;
+  cloudAutoHide: boolean;
+  cloudSize: number;            // UI scale, 0.75 … 1.5 (1 = current size)
+  cloudPosition: CloudPosition;
+  /** Which monitor it lives on. Dragging the bubble to another screen writes
+   *  this, so the pointer stays the authority and the setting only remembers. */
+  cloudDisplay: CloudDisplay;
+  /** Geometry fingerprint — "x,y,w,h" — of the chosen monitor, so the same
+   *  physical screen is found again after a reboot renumbers the displays. */
+  cloudDisplayKey: string;
+
+  // ── Output behavior ──
+  outputMode: OutputMode;
+  pressEnterAfter: boolean;
+  addSpaceAfter: boolean;
+  desktopNotification: boolean;
+
+  // ── Hotkeys ──
+  hotkeyToggleRecord: string;
+  hotkeyToggleCloud: string;
+  hotkeyPauseResume: string;
+  /** Throw away the dictation in progress. Unlike the other three this one is
+   *  held ONLY while recording — it defaults to Escape, and a global Escape the
+   *  rest of the time would eat every dialog the person tries to close. */
+  hotkeyCancel: string;
+
+  // ── History ──
+  saveHistory: boolean;
+
+  // ── App behavior ──
+  /** Language of this app's own interface — separate from the dictation
+   *  language, which is about the audio. */
+  uiLanguage: UiLang;
+  /** Whether the first-run screens have been completed. Not derived from
+   *  "has a key": someone can skip the key and still not want to be walked
+   *  through setup again every launch. */
+  onboarded: boolean;
+  theme: ThemePref;
+  startOnStartup: boolean;
+  launchMinimized: boolean;
+  /** Show the launch splash. Suppressed anyway when launching minimized — an app
+   *  that starts hidden in the tray has no business flashing a window. */
+  showSplash: boolean;
+  pauseOnFullscreen: boolean;
+
+  // ── Sound ──
+  /** The chime when dictation opens, and its quieter twin when it closes. */
+  soundOnRecord: boolean;
+  /** The chime when the text lands in the field. */
+  soundOnInsert: boolean;
+  /** How loud all of them are, 0.05–1. Independent of the two switches: this
+   *  is the level, they are the on/off, and a slider that can reach silence
+   *  would give the app two different ways to be quiet and no way to tell
+   *  which one is in force. */
+  soundVolume: number;
+  /** Which family of sounds the three cues are played from. */
+  cueSound: CueSound;
+
+  // ── Runtime (persisted) ──
+  paused: boolean;
+  /** Internal: which generation of the default model this install has been
+   *  carried to. Lets a new default reach users who never picked one. */
+  modelGeneration?: number;
+}
+
+/** One saved transcription, kept in <userData>/history.json when saveHistory. */
+export interface HistoryEntry {
+  id: string;
+  text: string;
+  lang: DictationLang;
+  ts: number;     // epoch ms
+  chars: number;
+}
+
+// ─── Preload bridge surface (window.spaleVoice) ──────────────────────────────
+export interface SpaleVoiceApi {
+  // engine ⇄ main
+  /** Engine renderer → main: the recorder pipeline is live. Dismisses the splash. */
+  engineReady: () => void;
+  transcribe: (wavBase64: string, lang: DictationLang) => Promise<TranscribeResult>;
+  injectText: (text: string) => Promise<InjectResult>;
+  /** Per-segment output: append to the session buffer; in insert mode this types
+   *  it immediately (streaming, exactly like the old injectText path). */
+  outputSegment: (text: string) => Promise<InjectResult>;
+  /** Finalize the current dictation session (apply trailing space / Enter,
+   *  clipboard, popup, notification) and reset the buffer. */
+  dictationEnd: () => Promise<void>;
+  onDictationToggle: (cb: () => void) => () => void;
+  /** Hold-to-talk relays (main→engine): start/stop recording explicitly. */
+  onDictationStart: (cb: () => void) => () => void;
+  onDictationStop: (cb: () => void) => () => void;
+  onDictationCancel: (cb: () => void) => () => void;
+  micLevelPush: (level: number) => void;
+  statePush: (state: VoiceState) => void;
+  onEngineSetMic: (cb: (deviceId: string) => void) => () => void;
+
+  // bubble ⇄ main
+  onMicLevel: (cb: (level: number) => void) => () => void;
+  onVoiceStateUpdate: (cb: (s: VoiceState) => void) => () => void;
+  bubbleToggleDictation: () => void;
+  /** Hold-to-talk (bubble→main): pointer down starts, pointer up stops. */
+  bubbleHoldStart: () => void;
+  bubbleHoldStop: () => void;
+  /** The pill's CANCEL button: stop dictating and throw the words away. */
+  bubbleCancel: () => void;
+  /**
+   * The pill telling the host what shape it just became, in logical px relative
+   * to the bubble window's top-left. The host sizes the window to it, so
+   * the desktop stays clickable everywhere the pill is not.
+   */
+  bubbleShape: (x: number, y: number, width: number, height: number) => void;
+  buttonDragStart: () => void;
+  buttonDragMove: () => void;
+  buttonDragEnd: () => void;
+  buttonContextMenu: () => void;
+
+  // language (all windows)
+  setDictationLang: (lang: DictationLang) => void;
+  getDictationLang: () => Promise<DictationLang>;
+  onDictationLang: (cb: (lang: DictationLang) => void) => () => void;
+
+  // config / settings
+  openSettings: () => void;
+  getConfig: () => Promise<PublicConfig>;
+  checkApiStatus: () => Promise<PublicConfig>;
+  setKey: (key: string) => Promise<{ ok: boolean }>;
+  clearKey: () => Promise<{ ok: boolean }>;
+  setHotkey: (accelerator: string) => Promise<{ ok: boolean; error?: string }>;
+  setModel: (model: string) => Promise<{ ok: boolean }>;
+  setMic: (deviceId: string) => Promise<{ ok: boolean }>;
+  onConfigChanged: (cb: (cfg: PublicConfig) => void) => () => void;
+
+  // full settings tree (Settings window)
+  getSettings: () => Promise<UserSettings>;
+  setElevenKey: (key: string) => Promise<{ ok: boolean }>;
+  clearElevenKey: () => Promise<{ ok: boolean }>;
+  patchSettings: (patch: Partial<UserSettings>) => Promise<UserSettings>;
+  onSettingsChanged: (cb: (s: UserSettings) => void) => () => void;
+
+  // dictation control (Status card)
+  toggleDictation: () => void;
+
+  // pause / cloud controls
+  togglePause: () => void;
+  setPaused: (paused: boolean) => void;
+  showCloud: () => void;
+  hideCloud: () => void;
+  toggleCloud: () => void;
+  resetCloudPosition: () => void;
+  /** Which version this is. */
+  updateGet: () => Promise<{ version: string }>;
+
+  // ── local models ──
+  modelsSystem: () => Promise<SystemCheck>;
+  modelsList: () => Promise<LocalModelInfo[]>;
+  /** '__engine__' downloads whisper.cpp itself; any other id is a model. */
+  modelDownload: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  modelCancel: (id: string) => void;
+  /** Walk every fixed drive for models and an engine. True when a walk
+   *  started, false when one was already under way. */
+  modelsScan: () => Promise<boolean>;
+  modelsScanStatus: () => Promise<ScanStatus>;
+  modelDelete: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  onModelsChanged: (cb: (rows: LocalModelInfo[]) => void) => () => void;
+
+  /** Every monitor currently attached, for the Screen picker. */
+  listDisplays: () => Promise<DisplayInfo[]>;
+  /** Fires when a monitor is plugged, unplugged or rearranged — the picker has
+   *  to redraw or it offers screens that are no longer there. */
+  onDisplaysChanged: (cb: (displays: DisplayInfo[]) => void) => () => void;
+
+  // local history
+  historyList: () => Promise<HistoryEntry[]>;
+  historyDelete: (id: string) => Promise<HistoryEntry[]>;
+  historyClear: () => Promise<HistoryEntry[]>;
+
+  // usage / spend
+  usageGet: () => Promise<UsageStats>;
+  usageReset: () => Promise<UsageStats>;
+
+  // launch splash
+  onSplashPhase: (cb: (phase: SplashPhase) => void) => () => void;
+
+  // transcript popup (outputMode === 'popup')
+  onPopupText: (cb: (text: string) => void) => () => void;
+  popupCopy: (text: string) => void;
+  popupInsert: (text: string) => void;
+  popupDismiss: () => void;
+
+  /** Told by the engine window, which is the only one always alive and the
+   *  only place the browser's online/offline events exist. */
+  netOnline: (online: boolean) => void;
+  onOnboardingGoto: (cb: (step: string) => void) => () => void;
+
+  // misc
+  quit: () => void;
+  /** Close the window this renderer is in — frameless windows draw their own X. */
+  closeWindow: () => void;
+  role: () => WindowRole;
+}
+
+declare global {
+  interface Window {
+    spaleVoice: SpaleVoiceApi;
+  }
+}

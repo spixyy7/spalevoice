@@ -1,0 +1,173 @@
+/* ─── Transcript popup ───────────────────────────────────────────────────────
+   A 420x240 frameless plate: silkscreen header, a recessed readout holding what
+   you said, and a row of machined buttons under a hairline.
+
+   Everything the machine writes about itself (the header label, the buttons) is
+   mono, uppercase and tracked out; the transcript is your language, so it is
+   sans and sentence case. Nothing is coloured except the copy confirmation:
+   there is no live input on this surface, so amber must not appear anywhere on
+   it, and red is reserved for faults.
+
+   The window is frameless but NOT transparent, so the shadow is decorative only
+   (it is clipped at the window edge) and the plate's rounded corners fall back
+   to the window's native backgroundColor, which main already sets from the same
+   resolved theme that rides in on ?theme=. */
+
+html, body, #root { height: 100%; }
+body { margin: 0; }
+
+.pp-card {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--sv-panel);
+  color: var(--sv-ink);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r-lg);
+  overflow: hidden;
+  font-family: var(--sv-font-sans);
+}
+
+/* ── Header (the whole strip drags the window) ─────────────────────────────── */
+.pp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
+  border-bottom: 1px solid var(--sv-rule);
+  -webkit-app-region: drag;
+}
+
+.pp-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pp-mark { display: block; color: var(--sv-ink-dim); flex-shrink: 0; }
+
+.pp-label {
+  font-family: var(--sv-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--sv-ink-faint);
+  white-space: nowrap;
+}
+
+.pp-x {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--sv-r-sm);
+  background: transparent;
+  color: var(--sv-ink-faint);
+  cursor: pointer;
+  transition: background var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.pp-x:hover { background: var(--sv-hover); color: var(--sv-ink); }
+.pp-x:active { background: var(--sv-press); }
+
+/* ── The readout ──────────────────────────────────────────────────────────── */
+.pp-body {
+  flex: 1;
+  /* Without this a long transcript grows the flex item instead of scrolling
+     inside it, and the action row gets pushed out of the card. */
+  min-height: 0;
+  padding: 12px 14px;
+  background: var(--sv-well);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pp-text {
+  margin: 0;
+  font-family: var(--sv-font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--sv-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* Waiting for main to push the text in — not language yet, so it stays quiet. */
+.pp-text.pp-text-empty { color: var(--sv-ink-faint); }
+
+.pp-body::-webkit-scrollbar { width: 9px; }
+.pp-body::-webkit-scrollbar-track { background: transparent; }
+.pp-body::-webkit-scrollbar-thumb {
+  background: var(--sv-rule);
+  border: 3px solid var(--sv-well);
+  border-radius: 5px;
+}
+.pp-body::-webkit-scrollbar-thumb:hover { background: var(--sv-ink-faint); }
+
+/* ── Actions ──────────────────────────────────────────────────────────────── */
+.pp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--sv-rule);
+  background: var(--sv-panel);
+}
+
+.pp-btn {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  font-family: var(--sv-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  border-radius: var(--sv-r-sm);
+  border: 1px solid var(--sv-rule);
+  background: transparent;
+  color: var(--sv-ink-dim);
+  cursor: pointer;
+  transition:
+    background var(--sv-t-fast) var(--sv-ease),
+    border-color var(--sv-t-fast) var(--sv-ease),
+    color var(--sv-t-fast) var(--sv-ease);
+}
+.pp-btn:hover { background: var(--sv-hover); color: var(--sv-ink); }
+.pp-btn:active { background: var(--sv-press); }
+.pp-btn svg { flex-shrink: 0; }
+
+/* The primary action is emphasised by INVERTING ink and ground — no gradient,
+   no accent fill. Hover walks the chip one step back toward the ground, which
+   reads as "lighter" on paper and "dimmer" in the dark without either theme
+   needing its own rule. */
+.pp-btn-primary {
+  margin-left: auto;
+  border-color: var(--sv-ink);
+  background: var(--sv-ink);
+  color: var(--sv-panel);
+}
+.pp-btn-primary:hover {
+  background: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+  border-color: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+  color: var(--sv-panel);
+}
+.pp-btn-primary:active { background: color-mix(in srgb, var(--sv-ink) 74%, var(--sv-chassis)); }
+
+.pp-btn-ghost {
+  border-color: transparent;
+  color: var(--sv-ink-faint);
+}
+.pp-btn-ghost:hover { background: var(--sv-hover); color: var(--sv-ink); }
+
+/* Copy confirmed. Green is a healthy machine; it is neither the signal colour
+   (nothing is being captured here) nor a fault. */
+.pp-btn.pp-btn-done { color: var(--sv-ok); border-color: var(--sv-ok); }
+.pp-btn.pp-btn-done:hover { color: var(--sv-ok); }

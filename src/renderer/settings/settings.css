@@ -1,0 +1,1218 @@
+/* ─── SpaleVoice Settings ─────────────────────────────────────────────────────
+   Every colour, radius, type stack and duration in here comes from
+   styles/global.css. This file invents no palette of its own.
+
+   The window is a rail and a page:
+     THE RAIL  eight pages, the product's name above them and its state below.
+               It narrows to icons when the window does.
+     THE PAGE  a title, the search field, and under them groups of settings.
+               A group is a short title over one raised surface; the rows inside
+               are divided by a hairline.
+
+   Home is the exception: it opens with the plate that says whether dictation
+   is working and starts it, with the voice line under it.
+
+   Three things are worth knowing before editing:
+     • --sv-signal appears exactly three times — the voice line while audio is
+       arriving, the LISTENING lamp, and the hotkey field while it is capturing
+       a keystroke, which is the same fact (this control is taking live input)
+       wearing a different hat.
+     • --sv-over is faults and destructive intent. It is never "recording".
+     • Nothing loops. The one exception is the processing spinner, because a
+       spinner that stops means finished and this one hasn't. */
+
+/* The chassis has to reach the overscroll gutter and the native scrollbar, so it
+   is painted on the document — but ONLY for this window. The bubble and splash
+   windows are transparent and share this stylesheet bundle, so the class is
+   added by SettingsApp rather than the rule being written against `html`. */
+html.sv-settings-doc,
+html.sv-settings-doc body {
+  background: var(--sv-chassis);
+}
+
+.sv-root {
+  height: 100vh;
+  display: flex;
+  overflow: hidden;
+  background: var(--sv-chassis);
+  color: var(--sv-ink);
+  font-family: var(--sv-font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Form controls do not inherit a font; the browser gives them its own. Named
+   on each shared control rather than through `.sv-root`, because `.sv-btn` and
+   `.sv-seg` are also used by windows that are not inside one (feedback, legal),
+   and there they came out in Arial. */
+.sv-root button,
+.sv-root input,
+.sv-root select,
+.sv-root textarea,
+.sv-seg-btn,
+.sv-input,
+.sv-select { font-family: var(--sv-font-sans); }
+.sv-input.sv-input-mono,
+.sv-hotkey:not(.capturing) { font-family: var(--sv-font-mono); }
+
+/* The plate the window wears for the moment before its settings arrive. Same
+   family as the launch splash, one size quieter, and deliberately still: the
+   mark's draw-on is finite and there is nothing here that loops. */
+.sv-loading {
+  flex: 1 1 auto;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--sv-chassis);
+}
+.sv-loading-mark { color: var(--sv-ink); }
+.sv-loading-word {
+  font-family: var(--sv-font-display);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--sv-ink-dim);
+}
+/* One hairline. It is the window saying it is the same program, not a progress
+   bar pretending to know how long this takes. */
+.sv-loading-rule {
+  width: 92px;
+  height: 1px;
+  background: var(--sv-rule);
+}
+
+/* ── The rail ─────────────────────────────────────────────────────────────── */
+
+.sv-side {
+  flex: 0 0 188px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 10px 12px;
+  background: var(--sv-well);
+  border-right: 1px solid var(--sv-rule);
+}
+
+.sv-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 16px;
+}
+/* The taskbar icon, small: the same dark tile and pale letter in both themes,
+   because it is the icon and the icon does not change with the theme. */
+.sv-brand-tile {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 22%;
+  background: #2A2D33;
+  border: 1px solid #3A3E46;
+  color: #F2F3F5;
+}
+.sv-brand-word {
+  font-family: var(--sv-font-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.sv-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.sv-nav::-webkit-scrollbar { width: 0; }
+
+.sv-nav-item {
+  appearance: none;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--sv-r);
+  color: var(--sv-ink-dim);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-nav-item svg { flex: none; }
+.sv-nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sv-nav-item:hover { color: var(--sv-ink); background: var(--sv-hover); }
+/* "You are here" is ink on a pressed surface, not the signal amber: amber is
+   reserved for live audio, and which page is open is not that. */
+.sv-nav-item.on {
+  color: var(--sv-ink);
+  background: var(--sv-press);
+  font-weight: 600;
+}
+.sv-nav-item:focus-visible { outline-offset: -2px; }
+
+.sv-side-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid var(--sv-rule-soft);
+}
+
+/* The state of the program, in the corner it never leaves. */
+.sv-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  padding: 0 10px 0 15px;
+  font-size: 12.5px;
+  color: var(--sv-ink-dim);
+  white-space: nowrap;
+}
+.sv-chip-lamp {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sv-ink-faint);
+}
+.sv-chip.active .sv-chip-lamp { background: var(--sv-ok); }
+/* Live capture — the one state that earns the signal colour. */
+.sv-chip.live { color: var(--sv-signal-ink); }
+.sv-chip.live .sv-chip-lamp { background: var(--sv-signal); }
+.sv-chip.fault { color: var(--sv-over-ink); }
+.sv-chip.fault .sv-chip-lamp { background: var(--sv-over); }
+
+/* ── The page ─────────────────────────────────────────────────────────────── */
+
+.sv-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 28px 14px;
+}
+
+.sv-page-title {
+  margin: 0;
+  min-width: 0;
+  font-family: var(--sv-font-display);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Find, rather than hunt. A query shows the matching groups from every page;
+   clearing it puts the open page back exactly as it was. */
+.sv-find {
+  flex: 0 1 236px;
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r);
+  transition: border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-find:hover { border-color: var(--sv-ink-faint); }
+.sv-find:focus-within { border-color: var(--sv-ink-dim); }
+.sv-find-icon { color: var(--sv-ink-faint); flex: none; }
+.sv-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--sv-ink);
+  font-size: 13px;
+  padding: 0;
+}
+.sv-find-input::placeholder { color: var(--sv-ink-faint); }
+.sv-find-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--sv-r-sm);
+  color: var(--sv-ink-dim);
+  cursor: pointer;
+}
+.sv-find-clear:hover { color: var(--sv-ink); background: var(--sv-hover); }
+/* The shortcut, drawn as the key it is. Quiet — it is a hint, not an action. */
+.sv-find-key,
+.sv-kbd {
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 0 6px;
+  background: var(--sv-chassis);
+  border: 1px solid var(--sv-rule);
+  border-bottom-width: 2px;
+  border-radius: var(--sv-r-sm);
+  color: var(--sv-ink-dim);
+  white-space: nowrap;
+}
+.sv-find-key { flex: none; min-width: 20px; text-align: center; }
+.sv-kbd { color: var(--sv-ink); margin: 0 1px; }
+
+.sv-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 2px 28px 28px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sv-rule) transparent;
+}
+.sv-scroll::-webkit-scrollbar { width: 9px; }
+.sv-scroll::-webkit-scrollbar-thumb {
+  background: var(--sv-rule);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.sv-scroll::-webkit-scrollbar-track { background: transparent; }
+
+/* CRITICAL: flex children must keep their natural height. Without this they
+   shrink to fit the container and the groups clip instead of the page
+   scrolling. The cap keeps a row's label and its control within reach of each
+   other on a wide window. */
+.sv-scroll > * { flex: 0 0 auto; width: 100%; max-width: 720px; }
+
+/* ── Home: the plate ──────────────────────────────────────────────────────── */
+
+.sv-hero {
+  padding: 22px 22px 18px;
+  background: var(--sv-panel);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r-lg);
+}
+.sv-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+.sv-hero-text { min-width: 0; }
+.sv-hero-title {
+  margin: 0;
+  font-family: var(--sv-font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.014em;
+}
+.sv-hero-sub {
+  margin: 7px 0 0;
+  max-width: 44ch;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--sv-ink-dim);
+}
+.sv-hero.nokey .sv-hero-title,
+.sv-hero.nolocal .sv-hero-title,
+.sv-hero.fault .sv-hero-title { color: var(--sv-over-ink); }
+
+/* The one big control in the window. Inverted ink, like every primary here. */
+.sv-talk {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 40px;
+  padding: 0 18px;
+  background: var(--sv-ink);
+  color: var(--sv-chassis);
+  border: 1px solid var(--sv-ink);
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--sv-t-fast) var(--sv-ease), border-color var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-talk svg { flex: none; }
+.sv-talk:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+  border-color: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+}
+.sv-talk:disabled { opacity: 0.6; cursor: default; }
+/* While it is listening the button is the way OUT, so it steps back: an
+   outline, leaving the voice line as the thing to look at. */
+.sv-talk.stop {
+  background: transparent;
+  color: var(--sv-ink);
+  border-color: var(--sv-ink-faint);
+}
+.sv-talk.stop:hover:not(:disabled) { background: var(--sv-hover); border-color: var(--sv-ink-dim); }
+
+/* The only thing in the product allowed to loop, because it is reporting that
+   work is still in flight. */
+.sv-proc {
+  width: 12px; height: 12px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: sv-rot 720ms linear infinite;
+}
+@keyframes sv-rot { to { transform: rotate(360deg); } }
+
+/* The voice line. At rest it is a row of dots in the rule colour — a lamp that
+   is off, not one that is dimmed. It moves only because a NUMBER moved, and it
+   is amber only while the microphone is open. */
+.sv-hero-meter { margin-top: 16px; }
+.sv-hero-meter .sv-vline { height: 40px; }
+.sv-hero-meter .sv-vline i { transition: height 90ms linear; }
+.sv-hero-meter .sv-vline.live i { background: var(--sv-signal); }
+
+/* ── A group of settings ──────────────────────────────────────────────────── */
+
+.sv-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 2px 8px;
+}
+.sv-sec-label {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sv-ink-dim);
+}
+.sv-sec-aside {
+  font-size: 12px;
+  color: var(--sv-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+button.sv-sec-aside { text-decoration: none; }
+button.sv-sec-aside:hover { color: var(--sv-ink); text-decoration: underline; text-underline-offset: 2px; }
+
+.sv-sec-body {
+  padding: 2px 16px;
+  background: var(--sv-panel);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r-lg);
+}
+
+/* ── Row ── */
+.sv-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 13px 0;
+}
+.sv-row + .sv-row { border-top: 1px solid var(--sv-rule-soft); }
+.sv-row.stacked { flex-direction: column; align-items: stretch; gap: 10px; }
+.sv-row-text { flex: 1 1 auto; min-width: 0; }
+.sv-row.stacked .sv-row-text { flex: none; }
+.sv-row-label { font-size: 13.5px; font-weight: 500; line-height: 1.35; }
+.sv-row-desc {
+  margin-top: 3px;
+  max-width: 58ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-dim);
+  overflow-wrap: anywhere;
+}
+.sv-row.stacked .sv-row-desc { max-width: 72ch; }
+.sv-row-fault { color: var(--sv-over-ink); }
+.sv-row-control { flex: 0 0 auto; max-width: 56%; display: flex; align-items: center; }
+.sv-row.stacked .sv-row-control {
+  width: 100%;
+  max-width: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.sv-row.stacked .sv-seg { width: 100%; }
+
+/* Helper line that sits beneath a stacked segmented control. */
+.sv-seg-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-dim);
+}
+
+/* ── Switch ───────────────────────────────────────────────────────────────
+   ON inverts the track to solid ink; it is never amber (that means live audio)
+   and never a gradient. */
+.sv-switch {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  cursor: pointer;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  border-radius: 999px;
+  transition: background var(--sv-t-fast) var(--sv-ease), border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-switch:hover:not(:disabled) { border-color: var(--sv-ink-faint); }
+.sv-switch.on { background: var(--sv-ink); border-color: var(--sv-ink); }
+.sv-switch:disabled { opacity: 0.42; cursor: not-allowed; }
+.sv-switch-actuator {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--sv-ink-faint);
+  transition: transform var(--sv-t-fast) var(--sv-ease), background var(--sv-t-fast) var(--sv-ease);
+}
+.sv-switch.on .sv-switch-actuator {
+  transform: translateX(16px);
+  background: var(--sv-chassis);
+}
+
+/* ── Segmented control ── */
+.sv-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r);
+}
+.sv-seg.compact { width: auto; }
+.sv-seg-btn {
+  flex: 1 1 0;
+  border: none;
+  background: transparent;
+  color: var(--sv-ink-dim);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-seg.compact .sv-seg-btn { flex: 0 0 auto; }
+.sv-seg-btn:hover:not(.on) { color: var(--sv-ink); background: var(--sv-hover); }
+.sv-seg-btn.on { color: var(--sv-chassis); background: var(--sv-ink); font-weight: 600; }
+.sv-seg-btn:focus-visible { outline-offset: -2px; }
+
+/* ── Select ───────────────────────────────────────────────────────────────
+   appearance:none styles the CLOSED control; the dropdown list itself is drawn
+   by the OS and only obeys `color-scheme`, which global.css sets from
+   data-theme. The chevron is a data URI, and a data URI cannot read a custom
+   property — so the two --sv-ink-faint values are the only literals in this
+   file, and they are duplicates of the tokens, not new colours. */
+.sv-select {
+  appearance: none;
+  min-width: 200px;
+  max-width: 100%;
+  background-color: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  color: var(--sv-ink);
+  border-radius: var(--sv-r);
+  padding: 7px 32px 7px 11px;
+  font-size: 13px;
+  cursor: pointer;
+  outline: none;
+  text-overflow: ellipsis;
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  transition: border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-root[data-theme="dark"] .sv-select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238B9098' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+}
+.sv-root[data-theme="light"] .sv-select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236E747F' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+}
+.sv-select:hover { border-color: var(--sv-ink-faint); }
+.sv-select:focus-visible { outline: 2px solid var(--sv-signal); outline-offset: 2px; }
+.sv-row.stacked .sv-select { width: 100%; }
+
+/* ── Buttons ── */
+.sv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 1px solid var(--sv-rule);
+  color: var(--sv-ink);
+  border-radius: var(--sv-r);
+  padding: 6px 12px;
+  font-family: var(--sv-font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--sv-t-fast) var(--sv-ease), border-color var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-btn:hover:not(:disabled) { background: var(--sv-hover); border-color: var(--sv-ink-faint); }
+.sv-btn:active:not(:disabled) { background: var(--sv-press); }
+.sv-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.sv-btn svg { flex: none; }
+
+/* Primary = inverted ink. There is no coloured "primary". */
+.sv-btn.solid {
+  background: var(--sv-ink);
+  border-color: var(--sv-ink);
+  color: var(--sv-chassis);
+  font-weight: 600;
+}
+.sv-btn.solid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+  border-color: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+}
+
+/* Destructive intent — the other thing red is for. */
+.sv-btn.danger { color: var(--sv-over-ink); }
+.sv-btn.danger:hover:not(:disabled) {
+  background: var(--sv-over-bed);
+  border-color: var(--sv-over);
+  color: var(--sv-over-ink);
+}
+.sv-btn.full { width: 100%; justify-content: center; margin: 4px 0 14px; }
+
+.sv-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── Choosing a model ─────────────────────────────────────────────────────
+   One list, and under the row that was picked, what that model still needs.
+   A row is a radio: the dot says which model was asked for, and the words at
+   its right-hand end say what stands between it and the next sentence —
+   "needs download", "needs API key", or nothing at all. */
+.sv-mp-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0 12px;
+}
+.sv-mp-top .sv-seg { align-self: flex-start; }
+.sv-mp-lede {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--sv-ink-dim);
+}
+/* Only during a search, when both halves are on screen at once. */
+.sv-mp-group {
+  margin: 14px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sv-ink-dim);
+}
+.sv-mp-list { border-top: 1px solid var(--sv-rule-soft); }
+.sv-mp-row + .sv-mp-row { border-top: 1px solid var(--sv-rule-soft); }
+.sv-mp-line { display: flex; align-items: center; gap: 4px; }
+
+.sv-mp-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sv-mp-pick:disabled { cursor: not-allowed; }
+.sv-mp-pick:disabled .sv-mp-name,
+.sv-mp-pick:disabled .sv-mp-meta { color: var(--sv-ink-faint); }
+.sv-mp-pick:focus-visible {
+  outline: 2px solid var(--sv-signal);
+  outline-offset: -2px;
+  border-radius: var(--sv-r-sm);
+}
+
+.sv-mp-dot {
+  flex: none;
+  width: 16px; height: 16px;
+  margin-top: 2px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--sv-ink-faint);
+  border-radius: 50%;
+  transition: border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-mp-pick:hover:not(:disabled) .sv-mp-dot { border-color: var(--sv-ink-dim); }
+.sv-mp-pick:disabled .sv-mp-dot { border-color: var(--sv-rule); }
+.sv-mp-row.picked .sv-mp-dot { border-color: var(--sv-ink); }
+.sv-mp-row.picked .sv-mp-dot::after {
+  content: '';
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--sv-ink);
+}
+
+.sv-mp-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.sv-mp-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.sv-mp-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--sv-rule);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--sv-ink-dim);
+}
+.sv-mp-note {
+  max-width: 58ch;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-dim);
+  overflow-wrap: anywhere;
+}
+.sv-mp-side {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  padding-top: 1px;
+}
+.sv-mp-meta {
+  font-size: 12px;
+  color: var(--sv-ink-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sv-mp-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--sv-ink-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sv-mp-state svg { flex: none; }
+/* In use: plain ink, with the ok lamp on the tick alone. */
+.sv-mp-state.ok { color: var(--sv-ink); }
+.sv-mp-state.ok svg,
+.sv-mp-ok { color: var(--sv-ok); }
+/* The model in use cannot run. The only red on the page. */
+.sv-mp-state.fault { color: var(--sv-over-ink); }
+
+.sv-mp-trash {
+  flex: none;
+  width: 30px; height: 30px;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: 0;
+  border-radius: var(--sv-r-sm);
+  color: var(--sv-ink-faint);
+  cursor: pointer;
+}
+.sv-mp-trash:hover { background: var(--sv-over-bed); color: var(--sv-over-ink); }
+.sv-mp-trash:focus-visible { outline: 2px solid var(--sv-signal); outline-offset: 1px; }
+
+/* What the picked model needs, set into the row under its name. */
+.sv-mp-panel {
+  margin: 0 0 14px 28px;
+  padding: 12px 14px;
+  background: var(--sv-chassis);
+  border: 1px solid var(--sv-rule);
+  border-radius: var(--sv-r);
+}
+ol.sv-mp-steps {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sv-mp-step { display: flex; align-items: flex-start; gap: 11px; }
+.sv-mp-num {
+  flex: none;
+  width: 20px; height: 20px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--sv-rule);
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-ink-faint);
+}
+.sv-mp-step.now .sv-mp-num {
+  background: var(--sv-ink);
+  border-color: var(--sv-ink);
+  color: var(--sv-chassis);
+}
+.sv-mp-step-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.sv-mp-step:not(.now) .sv-mp-step-body { gap: 2px; }
+.sv-mp-step:not(.now) .sv-mp-step-title { color: var(--sv-ink-dim); }
+.sv-mp-step-head { display: flex; align-items: flex-start; gap: 12px; }
+.sv-mp-step-head .sv-btn { flex: none; }
+.sv-mp-step-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sv-mp-step-title { font-size: 13px; font-weight: 500; line-height: 1.55; }
+.sv-mp-step-note { max-width: 60ch; font-size: 12px; line-height: 1.5; color: var(--sv-ink-dim); }
+
+/* Progress is ink, not amber: amber is live audio, and a download is not. */
+.sv-mp-bar { height: 4px; border-radius: 999px; background: var(--sv-rule); overflow: hidden; }
+.sv-mp-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--sv-ink);
+  transition: width 240ms var(--sv-ease);
+}
+
+.sv-mp-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-dim);
+}
+.sv-mp-done > svg { flex: none; }
+.sv-mp-done-text { flex: 1 1 180px; min-width: 0; }
+.sv-mp-done.fault { color: var(--sv-over-ink); }
+.sv-mp-panel > .sv-mp-key { margin-top: 10px; }
+
+.sv-mp > .sv-disc { border-top: 1px solid var(--sv-rule-soft); }
+
+@media (max-width: 600px) {
+  .sv-mp-step-head { flex-direction: column; align-items: stretch; gap: 9px; }
+  .sv-mp-step-head .sv-btn { align-self: flex-start; }
+}
+
+/* ── Fault banner ── */
+.sv-fault {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: var(--sv-r);
+  background: var(--sv-over-bed);
+  color: var(--sv-over-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.sv-fault svg { flex: none; margin-top: 2px; }
+
+/* ── Hotkey field ─────────────────────────────────────────────────────────
+   Capturing a keystroke IS taking live input, so this is the last place the
+   signal colour is allowed to appear. It does not pulse: the dashed border
+   going solid and amber is the whole announcement. */
+.sv-hotkey-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.sv-row.stacked .sv-hotkey-wrap { align-items: stretch; }
+.sv-hotkey {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 168px;
+  padding: 7px 14px;
+  background: var(--sv-well);
+  border: 1px dashed var(--sv-rule);
+  color: var(--sv-ink);
+  border-radius: var(--sv-r);
+  font-family: var(--sv-font-mono);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--sv-t-fast) var(--sv-ease), color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-hotkey:hover { border-color: var(--sv-ink-faint); }
+.sv-hotkey.capturing {
+  border-style: solid;
+  border-color: var(--sv-signal);
+  color: var(--sv-signal-ink);
+  background: var(--sv-signal-bed);
+  font-family: var(--sv-font-sans);
+}
+.sv-hotkey.has-error { border-color: var(--sv-over); border-style: solid; }
+/* The field, and under it the way back to its default. */
+.sv-hotkey-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
+.sv-hotkey-reset { font-size: 12px; color: var(--sv-ink-dim); }
+.sv-hotkey-reset:hover { color: var(--sv-ink); }
+.sv-hotkey-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  font-size: 12px;
+  color: var(--sv-over-ink);
+}
+
+.sv-foothint {
+  margin: 10px 0 13px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--sv-ink-faint);
+}
+.sv-foothint.first { margin-top: 14px; }
+/* A hint that is temporarily true and worth reading — offline grace, a countdown.
+   Not amber and not red: it is neither live input nor a fault, so it is raised by
+   ink alone, which is how the rest of this window emphasises. */
+.sv-foothint.loud { color: var(--sv-ink); }
+.sv-foothint svg { vertical-align: -1px; margin-right: 4px; opacity: 0.75; }
+.sv-row + .sv-foothint { padding-top: 12px; margin-top: 0; border-top: 1px solid var(--sv-rule-soft); }
+
+.sv-foothint code,
+.sv-fault code {
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  padding: 1px 5px;
+  border-radius: var(--sv-r-sm);
+  overflow-wrap: anywhere;
+}
+
+/* ── API key ── */
+.sv-keystatus {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0 10px;
+  font-size: 12.5px;
+  color: var(--sv-ink-dim);
+}
+.sv-keystatus.first { margin-top: 14px; }
+.sv-keystatus.inline { margin: 0; white-space: nowrap; }
+.sv-keystatus.on { color: var(--sv-ok); }
+.sv-keystatus.off { color: var(--sv-over-ink); }
+/* Neither set nor wrong. The second key is only needed if you switch to
+   Scribe, so a warning about a key you have no use for yet would be the panel
+   inventing a problem. */
+.sv-keystatus.idle { color: var(--sv-ink-faint); }
+.sv-keystatus svg { flex: none; }
+
+/* ── Slider ── */
+/* Recessed track, plain thumb, the value read back beside it. The fill to the
+   left of the thumb is deliberately absent: a filled bar reads as progress
+   toward something, and this is a dial that was already somewhere when you
+   found it. */
+.sv-slider { display: flex; align-items: center; gap: 12px; width: 100%; }
+.sv-slider-track { position: relative; flex: 1 1 auto; min-width: 0; height: 22px; }
+.sv-slider-tick {
+  position: absolute;
+  top: 50%;
+  width: 1px; height: 9px;
+  margin-top: -4px;
+  background: var(--sv-rule);
+  pointer-events: none;
+}
+.sv-slider-input {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.sv-slider-input::-webkit-slider-runnable-track {
+  height: 4px;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  border-radius: 999px;
+}
+.sv-slider-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px; height: 16px;
+  margin-top: -7px;                 /* centre on the 4px track + its 1px border */
+  background: var(--sv-ink);
+  border: 1px solid var(--sv-ink);
+  border-radius: 50%;
+  transition: background var(--sv-t-fast) var(--sv-ease);
+}
+.sv-slider-input:hover::-webkit-slider-thumb {
+  background: color-mix(in srgb, var(--sv-ink) 86%, var(--sv-chassis));
+}
+.sv-slider-input:focus-visible { outline: none; }
+.sv-slider-input:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--sv-signal);
+  outline-offset: 2px;
+}
+.sv-slider-readout {
+  flex: 0 0 auto;
+  min-width: 52px;
+  text-align: right;
+  font-family: var(--sv-font-mono);
+  font-size: 11.5px;
+  color: var(--sv-ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-keyrow { display: flex; gap: 8px; align-items: center; }
+.sv-keyinput { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+
+/* ── Inputs ── */
+.sv-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  background: var(--sv-well);
+  border: 1px solid var(--sv-rule);
+  color: var(--sv-ink);
+  border-radius: var(--sv-r);
+  padding: 8px 34px 8px 11px;
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-input:hover { border-color: var(--sv-ink-faint); }
+.sv-input:focus-visible { border-color: var(--sv-ink-dim); }
+.sv-input::placeholder { color: var(--sv-ink-faint); }
+/* An API key is machine text, not language. */
+.sv-input-mono { font-family: var(--sv-font-mono); font-size: 12px; }
+/* Multi-line variant (custom vocabulary): no room for a trailing icon, and it
+   grows vertically instead of scrolling a single line. */
+.sv-textarea {
+  padding: 9px 11px;
+  min-height: 70px;
+  resize: vertical;
+  line-height: 1.55;
+}
+.sv-eye {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--sv-ink-faint);
+  padding: 5px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--sv-r-sm);
+}
+.sv-eye:hover { color: var(--sv-ink); background: var(--sv-hover); }
+
+/* ── History ── */
+/* Nothing here yet. A sentence, where the thing would be. */
+.sv-none {
+  margin: 0;
+  padding: 16px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-dim);
+}
+.sv-scroll > .sv-none { padding: 8px 2px; }
+.sv-row + .sv-none { border-top: 1px solid var(--sv-rule-soft); }
+
+.sv-hist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sv-row + .sv-hist { border-top: 1px solid var(--sv-rule-soft); }
+.sv-hist-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+}
+.sv-hist-item + .sv-hist-item { border-top: 1px solid var(--sv-rule-soft); }
+.sv-hist-main { flex: 1 1 auto; min-width: 0; }
+/* A transcript is the only place the user's own words appear. */
+.sv-hist-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sv-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.sv-hist.flat .sv-hist-text { -webkit-line-clamp: 2; }
+.sv-hist-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--sv-ink-faint);
+}
+.sv-hist-actions { display: flex; gap: 6px; flex: none; }
+.sv-icon-btn {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--sv-rule);
+  background: transparent;
+  color: var(--sv-ink-dim);
+  border-radius: var(--sv-r-sm);
+  cursor: pointer;
+  transition: color var(--sv-t-fast) var(--sv-ease), background var(--sv-t-fast) var(--sv-ease), border-color var(--sv-t-fast) var(--sv-ease);
+}
+.sv-icon-btn:hover { color: var(--sv-ink); background: var(--sv-hover); }
+.sv-icon-btn.danger:hover {
+  color: var(--sv-over-ink);
+  border-color: var(--sv-over);
+  background: var(--sv-over-bed);
+}
+
+/* ── Toast ────────────────────────────────────────────────────────────────
+   One entrance transition, then it sits still until it leaves. */
+.sv-toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 48px);
+  padding: 9px 15px;
+  border-radius: var(--sv-r);
+  background: var(--sv-panel);
+  border: 1px solid var(--sv-rule);
+  box-shadow: var(--sv-plate-shadow);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sv-ink);
+  z-index: 50;
+  animation: sv-toast-in var(--sv-t) var(--sv-ease);
+}
+@keyframes sv-toast-in { from { opacity: 0; transform: translate(-50%, 6px); } }
+.sv-toast.err { color: var(--sv-over-ink); border-color: var(--sv-over); }
+
+/* Two buttons that are genuinely different actions, so they sit side by side
+   rather than one above the other. */
+.sv-btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Presets above, fine adjustment below — one control in two registers. */
+.sv-sizeset { display: flex; flex-direction: column; gap: 11px; width: 100%; }
+
+/* ── Disclosure ── */
+.sv-disc + .sv-disc { border-top: 1px solid var(--sv-rule-soft); }
+.sv-disc-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  color: var(--sv-ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.sv-disc-chev {
+  flex: 0 0 auto;
+  color: var(--sv-ink-faint);
+  transition: transform var(--sv-t-fast) var(--sv-ease);
+}
+.sv-disc.open .sv-disc-chev { transform: rotate(90deg); }
+.sv-disc-title { flex: 1 1 auto; min-width: 0; color: var(--sv-ink-dim); }
+.sv-disc.open .sv-disc-title,
+.sv-disc-head:hover .sv-disc-title { color: var(--sv-ink); }
+.sv-disc-aside { flex: 0 0 auto; font-size: 12px; color: var(--sv-ink-faint); }
+.sv-disc-body { padding: 2px 0 13px 19px; }
+
+/* ── A group that folds ── */
+/* Only for groups that are a list. The chevron sits where the eye already is,
+   left of the title, and rotates — nothing else moves. */
+.sv-sec-head.as-button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: calc(100% - 4px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.sv-sec-head.as-button .sv-sec-aside { margin-left: auto; }
+.sv-sec-chev {
+  flex: 0 0 auto;
+  color: var(--sv-ink-faint);
+  transition: transform var(--sv-t-fast) var(--sv-ease);
+}
+.sv-sec.foldable:not(.shut) .sv-sec-chev { transform: rotate(90deg); }
+.sv-sec-head.as-button:hover .sv-sec-label { color: var(--sv-ink); }
+
+/* ── A narrow window ──────────────────────────────────────────────────────────
+   The rail keeps its icons and gives its words back to the page. Each item
+   still says what it is on hover (the title attribute), and the search field
+   reaches everything without the rail at all. */
+@media (max-width: 680px) {
+  .sv-side { flex-basis: 56px; padding: 16px 8px 12px; }
+  .sv-brand { padding: 0 0 16px; justify-content: center; }
+  .sv-brand-word,
+  .sv-nav-label { display: none; }
+  .sv-nav-item { justify-content: center; padding: 0; }
+  .sv-chip { justify-content: center; padding: 0; }
+  .sv-head { padding: 16px 18px 12px; }
+  .sv-scroll { padding: 2px 18px 22px; }
+  .sv-hero-top { flex-direction: column; align-items: stretch; }
+  .sv-talk { align-self: flex-start; }
+}
+
+@media (max-width: 560px) {
+  .sv-select { min-width: 150px; }
+  .sv-hotkey { min-width: 140px; }
+}

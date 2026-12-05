@@ -1,0 +1,207 @@
+/* ─── SpaleVoice design tokens ────────────────────────────────────────────────
+   Direction: THE GRAPHITE INSTRUMENT.
+
+   The product is a measuring instrument for your own voice, so the interface is
+   a colourless chassis that stays colourless until sound actually enters it.
+   Three rules follow from that, and every surface in the app obeys them:
+
+     1. ONE SIGNAL COLOUR. --sv-signal (amber) means exactly one thing: live
+        input is being captured. It appears on the bubble while recording, on
+        the level meter, and on a control that is capturing your keystroke.
+        Nowhere else. It is absent from every static frame of this product.
+     2. RED IS ONLY EVER A FAULT. Today the app uses red for both "recording"
+        and "error", so the two most important states in a dictation tool
+        contradict each other. --sv-over is errors and destructive intent, full
+        stop.
+     3. NO GRADIENTS, ANYWHERE. The old design put one blue-violet gradient on
+        card icons, toggles, segmented buttons, the primary button and the big
+        Start button — which is the single thing that made it read as a generic
+        AI SaaS panel. Division is done with a 1px rule; emphasis is done by
+        inverting ink and ground.
+
+   TYPE. Everything a person reads is sans, in sentence case: page names,
+   labels, buttons, hints. Mono is kept for the things that really are machine
+   text — a hotkey, a version number, a path, a key — and is never uppercase.
+   (The whole interface used to be tracked-out uppercase mono. It looked like an
+   instrument and read like one: every label was the same grey block, and a
+   settings window is something people have to read.) No bundled webfont: the
+   CSP forbids remote fonts and a 300KB download for a tray utility is not worth
+   it, so the display face is the one Windows 11 already ships.
+
+   Themes: dark is the default (:root). The token names never change, only their
+   values, so no component ever branches on the theme. Selector lists cover both
+   the documentElement and the .sv-root wrapper the Settings window uses. */
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; padding: 0; }
+#root { height: 100%; }
+
+/* ── DARK (default) ───────────────────────────────────────────────────────── */
+:root,
+:root[data-theme="dark"],
+.sv-root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --sv-chassis: #14161A;      /* the machine's body — window background. The
+                                 native window is created in this colour too
+                                 (panels.rs `chassis`), so the two must agree. */
+  --sv-panel: #1C1F24;        /* a raised surface — a group of settings, a plate */
+  --sv-well: #0F1114;         /* recessed: inputs, switch tracks, meter bed */
+  --sv-rule: #2E3239;         /* THE hairline. 1px, opaque, the only divider */
+  --sv-rule-soft: #24272D;    /* a rule inside a panel, one step quieter */
+
+  --sv-ink: #E9EAEC;
+  --sv-ink-dim: #A2A6AE;      /* 6.6:1 on panel — prose and hints */
+  --sv-ink-faint: #8B9098;    /* 5.0:1 on panel — 10px silkscreen labels */
+
+  --sv-signal: #FFB02E;       /* LIVE INPUT ONLY. 8.8:1 on panel */
+  --sv-signal-ink: #FFB02E;   /* signal used as text (dark: same value) */
+  --sv-signal-bed: rgba(255, 176, 46, 0.14);
+
+  --sv-over: #E4483A;         /* faults and destructive intent, nothing else */
+  --sv-over-ink: #FF8A7E;
+  --sv-over-bed: rgba(228, 72, 58, 0.14);
+
+  --sv-ok: #6FC28C;           /* a healthy engine — never used for "recording" */
+  --sv-ok-bed: rgba(111, 194, 140, 0.13);
+
+  --sv-hover: rgba(255, 255, 255, 0.055);
+  --sv-press: rgba(255, 255, 255, 0.10);
+  /* Depth exists only in dark, and only under the fixed readout edge. */
+  --sv-edge-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+  /* OPAQUE SURFACES ONLY — see the note by the light value below. */
+  --sv-plate-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+/* ── LIGHT ────────────────────────────────────────────────────────────────── */
+:root[data-theme="light"],
+.sv-root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Warm-neutral paper, never #FFFFFF as the page — white page plus white card
+     is the SaaS tell, and it leaves the card with nothing to sit on. */
+  --sv-chassis: #EDEDEA;
+  --sv-panel: #FFFFFF;
+  --sv-well: #F5F5F2;
+  --sv-rule: #DCDDD9;
+  --sv-rule-soft: #E7E8E4;
+
+  --sv-ink: #17191D;
+  --sv-ink-dim: #5C616B;
+  --sv-ink-faint: #6E747F;    /* 4.7:1 on white — the old value failed AA */
+
+  --sv-signal: #FFB02E;       /* the lamp keeps its hue when it is a fill */
+  --sv-signal-ink: #A35F00;   /* as TEXT on paper it must be a pigment, 5.0:1 */
+  --sv-signal-bed: rgba(255, 176, 46, 0.20);
+
+  --sv-over: #C0392B;
+  --sv-over-ink: #C0392B;
+  --sv-over-bed: rgba(192, 57, 43, 0.10);
+
+  --sv-ok: #1F8A57;
+  --sv-ok-bed: rgba(31, 138, 87, 0.11);
+
+  --sv-hover: rgba(20, 22, 26, 0.045);
+  --sv-press: rgba(20, 22, 26, 0.09);
+  --sv-edge-shadow: 0 1px 0 rgba(20, 22, 26, 0.06);
+  /* OPAQUE SURFACES ONLY. This reaches 24px, and a TRANSPARENT window only has
+     as much shadow budget as it has empty padding — the splash has 20px, the
+     bubble ~10px — so using this there clips the shadow into a grey square.
+     Transparent windows declare their own short-reach value; both do, and both
+     say why in a comment. */
+  --sv-plate-shadow: 0 6px 18px rgba(40, 45, 55, 0.14);
+}
+
+/* ── Shared, theme-independent ────────────────────────────────────────────── */
+:root {
+  /* Three radii, by size of the thing: a key cap or a chip, a control, a
+     surface. Nothing is a pill except the switch, which is one everywhere. */
+  --sv-r-sm: 5px;
+  --sv-r: 8px;
+  --sv-r-lg: 12px;
+
+  /* Segoe UI Variable is two optical cuts of one family: Text for anything
+     read at 12–14px, Display for a page title. Naming the cut matters — plain
+     "Segoe UI Variable" resolves to the Text cut at every size, and a 20px
+     title set in it looks loose. */
+  --sv-font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --sv-font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --sv-font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", "Consolas", "DejaVu Sans Mono", monospace;
+
+  /* One easing, three durations. */
+  --sv-ease: cubic-bezier(0.32, 0.08, 0.24, 1);
+  --sv-t-fast: 110ms;
+  --sv-t: 190ms;
+  --sv-t-slow: 420ms;
+
+  font-family: var(--sv-font-sans);
+}
+
+/* Literal machine text: a hotkey, a version, a path. */
+.sv-mono {
+  font-family: var(--sv-font-mono);
+  font-size: 11.5px;
+  color: var(--sv-ink-faint);
+}
+
+/* ── The voice line ───────────────────────────────────────────────────────────
+   The one drawing this product owns: a row of bars the height of what was just
+   heard. On the settings home it IS the microphone level, bar by bar, and is
+   flat when nothing is being said. On the launch plate the same row is the
+   progress — bars light as the real phases complete. It never moves for any
+   other reason.
+
+   Each bar reads its own height from --h (0..1), set inline by VoiceLine. */
+.sv-vline {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 40px;
+}
+.sv-vline i {
+  flex: 1 1 0;
+  min-width: 2px;
+  height: max(3px, calc(var(--h, 0) * 100%));
+  border-radius: 2px;
+  background: var(--sv-rule);
+}
+
+/* Keyboard focus must always be visible, and focus IS input capture — so it
+   gets the signal colour, which is the one place that rule bends for a
+   non-audio state. It stays honest: both mean "this is taking your input".
+   The outline follows the element's OWN corners; forcing a radius here would
+   make every control lie about its shape while focused. */
+:focus-visible {
+  outline: 2px solid var(--sv-signal);
+  outline-offset: 2px;
+}
+
+/* The mark writes itself along its own spine. Add .sv-mark-draw-run to any
+   ANCESTOR to start it; the component ships the path already dashed.
+   Longhands, not the `animation` shorthand: the shorthand resets delay to 0,
+   so a caller that wants to hold the write-on back (the splash starts it at
+   140ms, after the plate lands) would have to out-specify this rule. With
+   --sv-mark-draw-delay it is a one-line override from anywhere. */
+.sv-mark-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.sv-mark-draw-run .sv-mark-draw {
+  animation-name: sv-write;
+  animation-duration: var(--sv-mark-draw-dur, 620ms);
+  animation-delay: var(--sv-mark-draw-delay, 0ms);
+  animation-timing-function: var(--sv-ease);
+  animation-fill-mode: forwards;
+}
+@keyframes sv-write { to { stroke-dashoffset: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  /* The mark must still end up drawn, not stuck at zero length. */
+  .sv-mark-draw { stroke-dashoffset: 0; }
+}

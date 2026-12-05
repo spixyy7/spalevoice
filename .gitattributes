@@ -1,0 +1,2 @@
+# The native INIT extraction is byte-exact after Rust's CRLF-to-LF normalization.
+src/native/bridge-init.js text eol=lf

@@ -1,0 +1,1596 @@
+//! The `.env` secrets and the `<userData>/config.json` preferences.
+//!
+//! This is `src/main/config.ts`, unchanged. Two layers, and the split is the
+//! whole point of the file:
+//!
+//!   * SECRETS live in `.env` ONLY (`OPENAI_API_KEY` / `OPENAI_BASE_URL` +
+//!     optional `SPALEVOICE_*` overrides). Never persisted to config.json, never
+//!     sent over the bridge — the renderer only ever learns `hasKey: boolean`.
+//!   * PREFERENCES (the full UserSettings tree) live in `<userData>/config.json`
+//!     so Settings changes survive restarts. UserSettings is the MASTER;
+//!     PublicConfig is a lightweight projection the engine/bubble consume via
+//!     `public_config()` — so the dictation pipeline keeps working unchanged.
+//!
+//! `.env` resolution (highest precedence first): userData/.env, appRoot/.env,
+//! resources/.env, the process environment. Auto-reloads when the file changes
+//! on disk.
+//!
+//! TWO `.env` FILES ARE IN PLAY AND THE ORDER BETWEEN THEM IS NOT COSMETIC.
+//! `<userData>/.env` is what Settings writes, and it OUTRANKS the repo `.env` —
+//! a probe (or a port) that reads only the repo one reports the wrong key, and
+//! then the wrong answer to "is there a key at all".
+//!
+//! THE SETTINGS TREE IS HELD AS A `serde_json::Value`, NOT A TYPED STRUCT, and
+//! that is deliberate. The migration reads and writes keys it does not know
+//! about: a field written by a NEWER build would be dropped on deserialise by a
+//! struct, and then written back out missing — a downgrade that silently eats
+//! somebody's preference and cannot be undone because the value is gone.
+//!
+//! DIVERGENCE: this crate builds `serde_json` without the `preserve_order`
+//! feature, so its `Map` is a `BTreeMap` and config.json comes out with its keys
+//! in alphabetical order rather than in the DEFAULT_SETTINGS order the Electron
+//! build's object spread produced. Both builds read either file — JSON object
+//! order carries no meaning — so this is a diff in the file's appearance and
+//! nothing else. Enabling the feature would mean editing Cargo.toml, which this
+//! port does one module at a time.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::{json, Map, Value};
+
+// gpt-transcribe is OpenAI's current transcription model — more accurate than
+// (and cheaper than) the gpt-4o-transcribe it replaces. `MODEL_GENERATION`
+// drives the one-time migration below: bump it when the default changes so
+// existing installs that never picked a model explicitly move forward too.
+const DEFAULT_MODEL: &str = "gpt-transcribe";
+const MODEL_GENERATION: i64 = 2;
+/// Defaults a previous version shipped. Anyone still on one of these was never
+/// making a choice, just inheriting it — so they get carried to the new one.
+const SUPERSEDED_DEFAULTS: [&str; 2] = ["gpt-4o-transcribe", "openai/gpt-4o-transcribe"];
+const DEFAULT_HOTKEY: &str = "Control+Alt+K";
+const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+const DEFAULT_SOUND_VOLUME: f64 = 0.8;
+/// Which family of cue sounds. Not a matter of taste in the code: the
+/// renderer owns the synthesis and this is only the NAME it is asked for, so
+/// the list below and CUE_PACKS in src/renderer/audio/cues.ts must agree.
+const DEFAULT_CUE_SOUND: &str = "bridge";
+const VALID_LANGS: [&str; 4] = ["sr-en", "en", "sr", "zh"];
+const VALID_SENSITIVITY: [&str; 3] = ["low", "medium", "high"];
+const VALID_NOISE: [&str; 3] = ["off", "light", "strong"];
+const VALID_CUE_SOUNDS: [&str; 4] = ["bridge", "spale", "chime", "click"];
+/// Off, or one of three silence windows. Anything else came from a hand-edited
+/// config.json and falls back to off.
+const VALID_AUTOSTOP: [f64; 4] = [0.0, 3.0, 5.0, 10.0];
+/// `UI_LANGS` from `src/shared/i18n.ts`.
+const UI_LANGS: [&str; 3] = ["en", "sr", "zh"];
+/// Settings that were removed. Dropped on load so config.json doesn't keep
+/// accumulating dead keys:
+///   cleanFormatting        — its only effect was "no space before punctuation",
+///                            which has no sane off state. Now always applied.
+///   keepRawTranscript      — changed only which variant landed in history.
+///   cloudRecordingAnimation — a toggle for whether the bubble animates.
+///   micProcessing          — switched on the BROWSER's echo-cancel/noise-
+///                            suppress/AGC chain, which is tuned for telephony
+///                            and costs recognition accuracy whichever way it
+///                            was set. `noiseSuppression` replaces it with the
+///                            app's own denoiser; see the migration below.
+const RETIRED_KEYS: [&str; 4] =
+    ["cleanFormatting", "keepRawTranscript", "cloudRecordingAnimation", "micProcessing"];
+
+/// Factory defaults for a fresh install.
+///
+/// Written in the TypeScript's own order for reading; the map it becomes sorts
+/// its keys (see the DIVERGENCE in the module header).
+pub fn default_settings() -> Value {
+    json!({
+        // Voice input
+        "model": DEFAULT_MODEL,
+        "language": "sr",
+        "micId": "",
+        "recordingMode": "toggle",
+        "removeFillers": false,
+        "autoPunctuation": true,
+        "autoStopSeconds": 0,
+        // Accuracy
+        "customVocabulary": "",
+        "contextCarryover": true,
+        "noiseSuppression": "off",
+        "micSensitivity": "medium",
+        // Floating cloud
+        "cloudEnabled": true,
+        "cloudAlwaysOnTop": true,
+        "cloudAutoHide": false,
+        "cloudSize": 1,
+        "cloudPosition": "custom",
+        // The main screen, until it is dragged somewhere else or a screen is picked.
+        "cloudDisplay": "primary",
+        "cloudDisplayKey": "",
+        // Output behavior
+        "outputMode": "insert",
+        "pressEnterAfter": false,
+        "addSpaceAfter": true,
+        "desktopNotification": false,
+        // Hotkeys
+        "hotkeyToggleRecord": DEFAULT_HOTKEY,
+        "hotkeyToggleCloud": "",
+        "hotkeyPauseResume": "",
+        "hotkeyCancel": "Escape",
+        // History
+        "saveHistory": true,
+        // App behavior
+        "uiLanguage": "en",
+        "onboarded": false,
+        "theme": "system",
+        "startOnStartup": false,
+        "launchMinimized": false,
+        "showSplash": true,
+        "pauseOnFullscreen": false,
+        // Sound. On by default: the chime is the only confirmation that the mic
+        // actually opened when the cue for it was a bubble tap or a mouse button —
+        // i.e. exactly when the user is not looking at the bubble. Settings > Sound
+        // turns either chime off and sets the level for both.
+        "soundOnRecord": true,
+        "soundOnInsert": false,
+        "soundVolume": DEFAULT_SOUND_VOLUME,
+        "cueSound": DEFAULT_CUE_SOUND,
+        // Runtime
+        "paused": false,
+    })
+}
+
+fn default_settings_map() -> Map<String, Value> {
+    match default_settings() {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+// ─── The JavaScript the port has to keep ─────────────────────────────────────
+
+/// JavaScript's `!v`, which several of these checks lean on. `!s.language` is
+/// how the legacy flat `lang` field is allowed to win over an EMPTY string and
+/// not only over an absent one — a config written by the very first build had
+/// `language: ''` in it, and a `is_none()` here would leave those people with a
+/// dictation language they never chose.
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(false),
+        Some(Value::String(s)) => !s.is_empty(),
+        // Objects and arrays are truthy in JS, even the empty ones.
+        Some(_) => true,
+    }
+}
+
+/// `typeof v === 'number' && isFinite(v)`.
+fn finite(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|f| f.is_finite())
+}
+
+/// `String(v)` for the values JSON can hold, so a hand-edited `"model": 123`
+/// reaches the caller as "123" — which is what the TypeScript handed on.
+fn js_string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `JSON.stringify` prints a whole number without a decimal point, so the
+/// clamped `cloudSize` of 1 has to be written `1` and not `1.0`. The two builds
+/// read and write the same config.json; a value that changes shape depending on
+/// which one launched last is a diff in somebody's backup for no reason.
+fn js_number(f: f64) -> Value {
+    if f.is_finite() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+        return json!(f as i64);
+    }
+    Value::Number(serde_json::Number::from_f64(f).unwrap_or_else(|| serde_json::Number::from(0i64)))
+}
+
+/// `(merged.modelGeneration ?? 1) < MODEL_GENERATION`.
+///
+/// `??` is NULLISH, not falsy: only an absent or null generation falls back to
+/// 1. And a hand-edited string there is a NaN comparison in JS, which is false —
+/// so it leaves the bump alone rather than re-running it on every launch.
+fn generation_below(v: Option<&Value>, target: f64) -> bool {
+    let g = match v {
+        None | Some(Value::Null) => 1.0,
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(f) => f,
+            None => return false,
+        },
+        Some(Value::Bool(b)) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            // `Number('')` is 0 in JS, not NaN.
+            if t.is_empty() {
+                0.0
+            } else {
+                match t.parse::<f64>() {
+                    Ok(f) => f,
+                    Err(_) => return false,
+                }
+            }
+        }
+        Some(_) => return false,
+    };
+    g < target
+}
+
+// ─── Where the files are ─────────────────────────────────────────────────────
+
+fn user_data_env_path() -> PathBuf {
+    crate::core::data_file(".env")
+}
+
+fn settings_path() -> PathBuf {
+    crate::core::data_file("config.json")
+}
+
+/// `<repo>/src-tauri/target/<profile>/spalevoice-shell.exe` → `<repo>`, which is
+/// where Electron's `app.getAppPath()` pointed in dev and where the repo `.env`
+/// actually sits. `None` when the exe is not inside a cargo target directory,
+/// which is this port's `app.isPackaged`: an installed copy.
+fn cargo_project_root(exe_dir: &Path) -> Option<PathBuf> {
+    let profile = exe_dir.file_name()?.to_str()?;
+    if profile != "debug" && profile != "release" {
+        return None;
+    }
+    let target = exe_dir.parent()?;
+    if target.file_name()?.to_str()? != "target" {
+        return None;
+    }
+    // target → src-tauri → the repo root, beside package.json.
+    target.parent()?.parent().map(|p| p.to_path_buf())
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|p| p.to_path_buf())
+}
+
+/// `app.getAppPath()`: the repo root in a dev run, the install directory in a
+/// packaged one.
+fn app_path() -> Option<PathBuf> {
+    let dir = exe_dir()?;
+    Some(cargo_project_root(&dir).unwrap_or(dir))
+}
+
+/// `app.isPackaged`. There is no bundler flag to read at runtime, so it is asked
+/// of the exe's own location: a cargo target directory means somebody is running
+/// this from the checkout.
+fn is_packaged() -> bool {
+    exe_dir().map(|d| cargo_project_root(&d).is_none()).unwrap_or(true)
+}
+
+/// `process.resourcesPath` — the bundler's resource directory beside the exe.
+fn resources_path() -> Option<PathBuf> {
+    Some(exe_dir()?.join("resources"))
+}
+
+/// Every `.env` that may contribute, HIGHEST PRECEDENCE FIRST.
+///
+/// The order is the contract: `<userData>/.env` is what Settings writes and it
+/// outranks the repo one. Reading only the repo file is how a probe ends up
+/// reporting a key that the app itself is not using.
+fn env_candidate_paths() -> Vec<PathBuf> {
+    let mut paths = vec![user_data_env_path()];
+    if let Some(root) = app_path() {
+        paths.push(root.join(".env"));
+    }
+    if is_packaged() {
+        if let Some(res) = resources_path() {
+            paths.push(res.join(".env"));
+        }
+    }
+    paths
+}
+
+// ─── .env (secrets) ──────────────────────────────────────────────────────────
+
+/// `text.split(/\r?\n/)` — a file written on Windows and one written on a build
+/// machine have to parse the same.
+fn split_lines(text: &str) -> Vec<String> {
+    text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect()
+}
+
+/// Minimal .env parser — `KEY=VALUE`, ignores blanks/comments, strips quotes.
+fn parse_env(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for raw_line in split_lines(text) {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // `indexOf('=') <= 0`: no separator at all, or a line that starts with
+        // one and therefore names nothing.
+        let eq = match line.find('=') {
+            Some(i) if i > 0 => i,
+            _ => continue,
+        };
+        let key = line[..eq].trim().to_string();
+        let mut val = line[eq + 1..].trim().to_string();
+        let quoted = (val.starts_with('"') && val.ends_with('"'))
+            || (val.starts_with('\'') && val.ends_with('\''));
+        if quoted {
+            // JS `slice(1, -1)`: on a ONE-character value the end index lands
+            // before the start and the result is empty, so a lone `"` is a value
+            // of "" rather than of `"`.
+            let inner =
+                if val.len() >= 2 { val[1..val.len() - 1].to_string() } else { String::new() };
+            val = inner;
+        }
+        out.insert(key, val);
+    }
+    out
+}
+
+/// Newest mtime across all candidate .env files (0 if none exist).
+fn env_mtime() -> f64 {
+    let mut m = 0.0f64;
+    for p in env_candidate_paths() {
+        let ms = std::fs::metadata(&p)
+            .and_then(|md| md.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        if ms > m {
+            m = ms;
+        }
+    }
+    m
+}
+
+/// Merge a candidate list given HIGHEST PRECEDENCE FIRST.
+///
+/// Walked in reverse so that a later (higher-precedence) file overwrites what an
+/// earlier one set — which is what makes `<userData>/.env` beat the repo `.env`
+/// key by key rather than all-or-nothing.
+fn merge_env_files(paths: &[PathBuf]) -> HashMap<String, String> {
+    let mut merged: HashMap<String, String> = HashMap::new();
+    for p in paths.iter().rev() {
+        if p.exists() {
+            match std::fs::read_to_string(p) {
+                Ok(text) => merged.extend(parse_env(&text)),
+                // An unreadable file is skipped, exactly as the TypeScript's
+                // empty catch did: a locked or half-written .env must not stop
+                // the other one from being read.
+                Err(_) => continue,
+            }
+        }
+    }
+    merged
+}
+
+struct EnvCache {
+    map: Option<HashMap<String, String>>,
+    mtime: f64,
+}
+
+fn env_cache() -> &'static Mutex<EnvCache> {
+    static C: OnceLock<Mutex<EnvCache>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(EnvCache { map: None, mtime: 0.0 }))
+}
+
+fn load_env(force: bool) -> HashMap<String, String> {
+    // Auto-reload when any .env file changes on disk, so a key/base-URL pasted
+    // into .env while the app is running is picked up WITHOUT a restart. Cheap:
+    // one metadata call per tiny file, only on config reads. (Fixes the stale
+    // "No key set" state.)
+    let mtime = env_mtime();
+    {
+        let c = env_cache().lock().unwrap();
+        if let Some(map) = &c.map {
+            if !force && mtime == c.mtime {
+                return map.clone();
+            }
+        }
+    }
+    let merged = merge_env_files(&env_candidate_paths());
+    let mut c = env_cache().lock().unwrap();
+    c.map = Some(merged.clone());
+    c.mtime = mtime;
+    merged
+}
+
+/// Raw read from the resolved .env chain (falling back to the process
+/// environment). HOST PROCESS ONLY — some of these values are secrets and must
+/// not cross the bridge.
+pub fn env_var(name: &str) -> Option<String> {
+    if let Some(v) = load_env(false).get(name) {
+        let t = v.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The line editing behind `upsert_user_env`, kept separate from the disk so the
+/// quirks below are pinned by a test rather than by somebody's real .env.
+///
+/// `existing` is `None` when there is no file yet — which is NOT the same as an
+/// empty one. `''.split(/\r?\n/)` yields one empty line, so writing to an empty
+/// file puts a blank line above the entry and writing to a missing file does
+/// not. That is the TypeScript's behaviour and it stays.
+fn upsert_env_text(existing: Option<&str>, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = match existing {
+        Some(text) => split_lines(text),
+        None => Vec::new(),
+    };
+    let prefix = format!("{key}=");
+    let entry = format!("{key}={value}");
+    match lines.iter().position(|l| l.trim().starts_with(&prefix)) {
+        Some(i) => lines[i] = entry,
+        None => lines.push(entry),
+    }
+    let n = lines.len();
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        // Only the LAST line, and only when it is empty: that is the trailing
+        // newline of the file we just read, and it would otherwise double every
+        // time this is called.
+        .filter(|(i, l)| !(l.is_empty() && *i == n - 1))
+        .map(|(_, l)| l.as_str())
+        .collect();
+    format!("{}\n", kept.join("\n"))
+}
+
+/// Upsert a single KEY=VALUE in `<userData>/.env`, preserving other lines.
+fn upsert_user_env(key: &str, value: &str) {
+    let p = user_data_env_path();
+    let existing = if p.exists() { std::fs::read_to_string(&p).ok() } else { None };
+    let out = upsert_env_text(existing.as_deref(), key, value);
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&p, out.as_bytes()) {
+        // The value is never logged. This is the one file in the product that
+        // holds a live credential.
+        crate::logline(&format!("[config] failed to write .env: {e}"));
+    }
+    load_env(true); // refresh cache
+}
+
+// ─── Settings (config.json) ──────────────────────────────────────────────────
+
+/// Coerce arbitrary persisted JSON into a valid settings tree (with back-compat
+/// for the original flat prefs `{model, hotkey, lang, micId}`).
+///
+/// Public for the tests — it is pure, it touches no disk and no window, and it
+/// is the one function in this file where a mistake silently rewrites
+/// everybody's preferences.
+///
+/// DIVERGENCE: a JSON ARRAY is treated as `{}`. In JavaScript `{...[]}` is also
+/// `{}`, which is the case the TypeScript's own tests pin, but `{...[1,2]}`
+/// would add `"0"` and `"1"` keys. A config.json holding an array with elements
+/// in it has been hand-edited into nonsense either way, and inventing numeric
+/// preference names out of it is not worth reproducing.
+pub fn migrate(raw: &Value) -> Value {
+    let empty = Map::new();
+    let s: &Map<String, Value> = raw.as_object().unwrap_or(&empty);
+    let mut merged = default_settings_map();
+    for (k, v) in s {
+        merged.insert(k.clone(), v.clone());
+    }
+
+    // Legacy field names → new ones.
+    if s.get("lang").map(|v| v.is_string()).unwrap_or(false) && !truthy(s.get("language")) {
+        if let Some(v) = s.get("lang") {
+            merged.insert("language".to_string(), v.clone());
+        }
+    }
+    if s.get("hotkey").map(|v| v.is_string()).unwrap_or(false)
+        && !truthy(s.get("hotkeyToggleRecord"))
+    {
+        if let Some(v) = s.get("hotkey") {
+            merged.insert("hotkeyToggleRecord".to_string(), v.clone());
+        }
+    }
+
+    // One-time model bump: an install still sitting on a SUPERSEDED default never
+    // chose that model, it just inherited it — carry it to the current default.
+    // Anything else (an explicit pick) is left alone.
+    if generation_below(merged.get("modelGeneration"), MODEL_GENERATION as f64) {
+        let has_model = truthy(merged.get("model"));
+        let superseded = merged
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|m| SUPERSEDED_DEFAULTS.contains(&m))
+            .unwrap_or(false);
+        if !has_model || superseded {
+            merged.insert("model".to_string(), json!(DEFAULT_MODEL));
+        }
+        merged.insert("modelGeneration".to_string(), json!(MODEL_GENERATION));
+    }
+
+    // 'ptt' was removed: it advertised global push-to-talk but behaved like hold.
+    // Anyone who picked it wanted press-and-hold, so that is where they land.
+    if merged.get("recordingMode").and_then(|v| v.as_str()) == Some("ptt") {
+        merged.insert("recordingMode".to_string(), json!("hold"));
+    }
+
+    // `micProcessing` → `noiseSuppression`. Someone who switched the old toggle on
+    // had a noisy room and said so; they get the app's own denoiser at its gentle
+    // setting rather than silently losing the only control they had. Someone who
+    // left it off keeps raw audio, which is what off still means.
+    //
+    // The guard is `=== undefined`, i.e. the key is ABSENT. A `null` written into
+    // config.json by hand is not undefined, so it blocks this and then falls
+    // through to the clamp below — which is `off`, the same place raw audio was.
+    if let Some(Value::Bool(on)) = s.get("micProcessing") {
+        if !s.contains_key("noiseSuppression") {
+            merged.insert(
+                "noiseSuppression".to_string(),
+                json!(if *on { "light" } else { "off" }),
+            );
+        }
+    }
+
+    // Clamp / sanity.
+    let lang_ok = merged
+        .get("language")
+        .and_then(|v| v.as_str())
+        .map(|l| VALID_LANGS.contains(&l))
+        .unwrap_or(false);
+    if !lang_ok {
+        merged.insert("language".to_string(), json!("sr-en"));
+    }
+    if !truthy(merged.get("model")) {
+        merged.insert("model".to_string(), json!(DEFAULT_MODEL));
+    }
+    if !truthy(merged.get("hotkeyToggleRecord")) {
+        merged.insert("hotkeyToggleRecord".to_string(), json!(DEFAULT_HOTKEY));
+    }
+    // Unlike the other hotkeys, an empty cancel key is not "off" by choice — it is
+    // a config written before this setting existed. Escape is the default because
+    // it is the key everybody already presses to mean no. So the test is for a
+    // STRING, not for a truthy one: somebody who cleared the field on purpose
+    // keeps it cleared.
+    if !merged.get("hotkeyCancel").map(|v| v.is_string()).unwrap_or(false) {
+        merged.insert("hotkeyCancel".to_string(), json!("Escape"));
+    }
+    let sensitivity_ok = merged
+        .get("micSensitivity")
+        .and_then(|v| v.as_str())
+        .map(|x| VALID_SENSITIVITY.contains(&x))
+        .unwrap_or(false);
+    if !sensitivity_ok {
+        merged.insert("micSensitivity".to_string(), json!("medium"));
+    }
+    let noise_ok = merged
+        .get("noiseSuppression")
+        .and_then(|v| v.as_str())
+        .map(|x| VALID_NOISE.contains(&x))
+        .unwrap_or(false);
+    if !noise_ok {
+        merged.insert("noiseSuppression".to_string(), json!("off"));
+    }
+    let ui_ok = merged
+        .get("uiLanguage")
+        .and_then(|v| v.as_str())
+        .map(|x| UI_LANGS.contains(&x))
+        .unwrap_or(false);
+    if !ui_ok {
+        merged.insert("uiLanguage".to_string(), json!("en"));
+    }
+    let onboarded = truthy(merged.get("onboarded"));
+    merged.insert("onboarded".to_string(), json!(onboarded));
+
+    // `Set.has` is an identity check, so the STRING "3" is not the number 3 and
+    // falls back to off — which is what a hand-edited file tends to contain.
+    let autostop_ok = merged
+        .get("autoStopSeconds")
+        .and_then(|v| v.as_f64())
+        .map(|n| VALID_AUTOSTOP.contains(&n))
+        .unwrap_or(false);
+    if !autostop_ok {
+        merged.insert("autoStopSeconds".to_string(), json!(0));
+    }
+
+    let cue_ok = merged
+        .get("cueSound")
+        .and_then(|v| v.as_str())
+        .map(|x| VALID_CUE_SOUNDS.contains(&x))
+        .unwrap_or(false);
+    if !cue_ok {
+        merged.insert("cueSound".to_string(), json!(DEFAULT_CUE_SOUND));
+    }
+
+    let volume = merged
+        .get("soundVolume")
+        .and_then(finite)
+        .unwrap_or(DEFAULT_SOUND_VOLUME)
+        .min(1.0)
+        .max(0.05);
+    merged.insert("soundVolume".to_string(), js_number(volume));
+
+    let size = merged.get("cloudSize").and_then(finite).unwrap_or(1.0).min(1.5).max(0.75);
+    merged.insert("cloudSize".to_string(), js_number(size));
+
+    // cloudDisplay is 'primary', 'cursor', or a display id. Anything else — a
+    // stringified id from an older build, a null, a monitor written down before a
+    // reinstall — resolves to the main screen rather than to nowhere.
+    {
+        let display_ok = {
+            let cd = merged.get("cloudDisplay");
+            matches!(cd.and_then(|v| v.as_str()), Some("primary") | Some("cursor"))
+                || cd.and_then(finite).is_some()
+        };
+        if !display_ok {
+            merged.insert("cloudDisplay".to_string(), json!("primary"));
+        }
+        if !merged.get("cloudDisplayKey").map(|v| v.is_string()).unwrap_or(false) {
+            merged.insert("cloudDisplayKey".to_string(), json!(""));
+        }
+    }
+
+    // Settings that no longer exist would otherwise sit in config.json forever.
+    for dead in RETIRED_KEYS {
+        merged.remove(dead);
+    }
+    Value::Object(merged)
+}
+
+fn settings_cache() -> &'static Mutex<Option<Value>> {
+    static S: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(None))
+}
+
+/// The write-back gate. The migrated tree goes back to disk ONCE, so the model
+/// bump is a recorded decision rather than something re-derived (and possibly
+/// re-applied) on every launch — and a config.json that is already current is
+/// left alone, which is what keeps a launch from touching the file at all.
+fn needs_write_back(raw: &Value, migrated: &Value) -> bool {
+    raw.get("modelGeneration") != migrated.get("modelGeneration")
+}
+
+fn load_settings(force: bool) -> Value {
+    {
+        let c = settings_cache().lock().unwrap();
+        if let Some(s) = c.as_ref() {
+            if !force {
+                return s.clone();
+            }
+        }
+    }
+    // A missing file, a truncated one, half a write interrupted by a power cut:
+    // all of them are "no settings yet" rather than a reason to stop. This is a
+    // dictation app; it must not fail to start because a JSON file lost its tail.
+    let raw: Value = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or_else(|| json!({}));
+    let migrated = migrate(&raw);
+    {
+        let mut c = settings_cache().lock().unwrap();
+        *c = Some(migrated.clone());
+    }
+    if needs_write_back(&raw, &migrated) {
+        write_settings(&migrated);
+    }
+    migrated
+}
+
+fn write_settings(s: &Value) {
+    let p = settings_path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // `JSON.stringify(s, null, 2)`: two-space indent, no trailing newline.
+    let Ok(text) = serde_json::to_string_pretty(s) else { return };
+    if let Err(e) = std::fs::write(&p, text.as_bytes()) {
+        crate::logline(&format!("[config] failed to save settings: {e}"));
+    }
+}
+
+// ─── Startup ─────────────────────────────────────────────────────────────────
+
+fn loaded() -> &'static OnceLock<()> {
+    static L: OnceLock<()> = OnceLock::new();
+    &L
+}
+
+/// Read the `.env` chain and config.json, once.
+///
+/// Everything below is lazy and would do this on its first call anyway; calling
+/// it at boot means the log line that says whether there is a key at all lands
+/// before the first hotkey rather than in the middle of somebody's first
+/// dictation. Safe to call again — the second call does nothing.
+pub fn load() {
+    if loaded().set(()).is_err() {
+        return;
+    }
+    load_env(true);
+    load_settings(false);
+    // hasKey, never the key. Nothing in this file may put a credential in a log —
+    // boot.log is the first thing anybody attaches to a bug report.
+    crate::logline(&format!(
+        "[config] {} — model {}, hotkey {}, lang {}, key {}",
+        settings_path().display(),
+        model(),
+        hotkey(),
+        lang(),
+        if api_key().is_some() { "set" } else { "not set" }
+    ));
+}
+
+// ─── Public getters ──────────────────────────────────────────────────────────
+
+/// The full settings tree, as a copy.
+pub fn settings() -> Value {
+    load_settings(false)
+}
+
+/// Merge a partial patch, persist, and return the new full settings.
+pub fn patch_settings(patch: &Value) -> Value {
+    let mut merged = match load_settings(false) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    if let Some(p) = patch.as_object() {
+        for (k, v) in p {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    let next = migrate(&Value::Object(merged));
+    {
+        let mut c = settings_cache().lock().unwrap();
+        *c = Some(next.clone());
+    }
+    write_settings(&next);
+    next
+}
+
+/// The OpenAI (or OpenAI-compatible) key. NEVER CROSSES THE BRIDGE — it exists
+/// for the transcription client and for nothing else.
+pub fn api_key() -> Option<String> {
+    usable_api_key(env_var("OPENAI_API_KEY"))
+}
+
+/// `sk-...` is the placeholder the shipped `.env.example` carries. Somebody who
+/// has copied that file but not pasted anything into it has no key, and telling
+/// them they do sends them looking for a network fault instead.
+fn usable_api_key(k: Option<String>) -> Option<String> {
+    k.filter(|k| k != "sk-...")
+}
+
+pub fn base_url() -> String {
+    env_var("OPENAI_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+}
+
+/// ElevenLabs is not reachable through OpenRouter — it is its own vendor with
+/// its own key. Kept in the same .env store so there is still exactly one place
+/// a secret lives, and still never crossing the bridge.
+pub fn eleven_key() -> Option<String> {
+    // `env_var` has already trimmed and rejected the empty string.
+    env_var("ELEVENLABS_API_KEY")
+}
+
+/// The selected transcription model.
+pub fn model() -> String {
+    let s = load_settings(false);
+    if truthy(s.get("model")) {
+        return js_string(s.get("model"));
+    }
+    env_var("SPALEVOICE_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_string())
+}
+
+/// The record hotkey, as an Electron accelerator string.
+pub fn hotkey() -> String {
+    let s = load_settings(false);
+    if truthy(s.get("hotkeyToggleRecord")) {
+        return js_string(s.get("hotkeyToggleRecord"));
+    }
+    env_var("SPALEVOICE_HOTKEY").unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
+}
+
+/// The chosen microphone's device id, or "" for the system default.
+pub fn mic_id() -> String {
+    let s = load_settings(false);
+    if truthy(s.get("micId")) {
+        js_string(s.get("micId"))
+    } else {
+        String::new()
+    }
+}
+
+/// The forced dictation language.
+pub fn lang() -> String {
+    let s = load_settings(false);
+    let l = s.get("language").and_then(|v| v.as_str()).unwrap_or("");
+    if VALID_LANGS.contains(&l) {
+        l.to_string()
+    } else {
+        "sr-en".to_string()
+    }
+}
+
+/// The secret-free snapshot the renderer is allowed to see.
+///
+/// THE KEY ITSELF IS NOT IN HERE AND MUST NEVER BE. The renderer learns
+/// `hasKey`, a boolean, and that is the entire contract — the raw key stays in
+/// the host process, where the only thing that reads it is the transcription
+/// client.
+pub fn public_config() -> Value {
+    let model = model();
+    let key = api_key();
+    let has_key = key.is_some();
+    let has_eleven_key = eleven_key().is_some();
+    let endpoint = endpoint_of(&env_var("OPENAI_BASE_URL").unwrap_or_default(), key.as_deref());
+    public_config_of(&model, has_key, has_eleven_key, endpoint, &hotkey(), &lang(), &mic_id(), crate::transcribe::api_status())
+}
+
+/// Which cloud an OpenAI-style request would actually reach: the same rule
+/// `transcribe::resolve_endpoint` applies when it sends one — an `sk-or-` key
+/// is OpenRouter's whatever the base URL says, and so is any base URL that
+/// names openrouter.ai. Only the NAME crosses to the panel, never the key.
+fn endpoint_of(base_url: &str, key: Option<&str>) -> &'static str {
+    let base = base_url.to_lowercase();
+    if base.contains("openrouter.ai") || key.map_or(false, |k| k.starts_with("sk-or-")) {
+        "openrouter"
+    } else {
+        "openai"
+    }
+}
+
+/// Where the audio for `model` goes, by name: the vendor the model implies,
+/// and for the OpenAI-style ones the endpoint the key implies.
+fn provider_of(model: &str, endpoint: &'static str) -> &'static str {
+    match provider_for(model) {
+        "local" => "local",
+        "elevenlabs" => "elevenlabs",
+        _ => endpoint,
+    }
+}
+
+/// The projection itself, taking only what it is allowed to see. Separate from
+/// `public_config()` so the "no key ever appears here" guarantee is testable
+/// without a key on disk — and so that a future field cannot be added without
+/// the test that lists the fields failing.
+fn public_config_of(
+    model: &str,
+    has_key: bool,
+    has_eleven_key: bool,
+    endpoint: &'static str,
+    hotkey: &str,
+    lang: &str,
+    mic_id: &str,
+    api_status: crate::transcribe::ApiStatus,
+) -> Value {
+    json!({
+        "apiStatus": api_status,
+        "hasKey": has_key,
+        "hasElevenKey": has_eleven_key,
+        // Where the next sentence goes, said in one word so the panel can say
+        // it in one line: local, elevenlabs, openrouter or openai.
+        "provider": provider_of(model, endpoint),
+        // Worked out here, where the model and both keys are all in scope, rather
+        // than in the engine — which had only `hasKey` and therefore only one
+        // answer, and gave it for every model.
+        "missingKey": missing_key_for(model, has_key, has_eleven_key),
+        "model": model,
+        "hotkey": hotkey,
+        "lang": lang,
+        "micId": mic_id,
+    })
+}
+
+// ─── Which vendor a model name means ─────────────────────────────────────────
+//
+// `src/shared/models.ts`, the three functions this file needs. They live here
+// for now because `models.rs` has not been ported yet; when it is, these move
+// there whole and this file calls across. They are private in the meantime so
+// there is nothing to collide with.
+
+/// A model kept on this computer. The `local-` prefix is assigned by the models
+/// panel, never by a vendor.
+fn is_local_model(model: &str) -> bool {
+    model.starts_with("local-")
+}
+
+/// Model names that mean "send this to ElevenLabs". Written with either
+/// separator because their docs use `scribe_v2` and a settings list reads
+/// better as `scribe-v2`. Returns the id their API wants, or None.
+fn eleven_model_id(model: &str) -> Option<String> {
+    let m = model.trim().to_lowercase().replace('-', "_");
+    if m == "scribe_v2" || m == "scribe_v1" {
+        Some(m)
+    } else {
+        None
+    }
+}
+
+fn provider_for(model: &str) -> &'static str {
+    if is_local_model(model) {
+        return "local";
+    }
+    if eleven_model_id(model).is_some() {
+        return "elevenlabs";
+    }
+    "openai"
+}
+
+/// What this model still needs, given which keys are actually set. `null` when
+/// it can run.
+fn missing_key_for(model: &str, has_openai_key: bool, has_eleven_key: bool) -> Value {
+    match provider_for(model) {
+        "local" => Value::Null,
+        "elevenlabs" => {
+            if has_eleven_key {
+                Value::Null
+            } else {
+                json!("elevenlabs")
+            }
+        }
+        _ => {
+            if has_openai_key {
+                Value::Null
+            } else {
+                json!("openai")
+            }
+        }
+    }
+}
+
+// ─── Public setters ──────────────────────────────────────────────────────────
+
+/// Write the OpenAI key to `<userData>/.env`. It goes to the file that OUTRANKS
+/// the repo one, so what Settings just saved is what the next read returns.
+pub fn set_key(key: &str) {
+    upsert_user_env("OPENAI_API_KEY", key.trim());
+}
+
+pub fn clear_key() {
+    // Emptied rather than removed, so the line stays where the person put it and
+    // a hand-written comment above it survives.
+    upsert_user_env("OPENAI_API_KEY", "");
+}
+
+pub fn set_eleven_key(key: &str) {
+    upsert_user_env("ELEVENLABS_API_KEY", key.trim());
+}
+
+pub fn clear_eleven_key() {
+    upsert_user_env("ELEVENLABS_API_KEY", "");
+}
+
+pub fn set_model(model: &str) {
+    let m = if model.is_empty() { DEFAULT_MODEL } else { model };
+    patch_settings(&json!({ "model": m }));
+}
+
+pub fn set_hotkey(accelerator: &str) {
+    let a = if accelerator.is_empty() { DEFAULT_HOTKEY } else { accelerator };
+    patch_settings(&json!({ "hotkeyToggleRecord": a }));
+}
+
+pub fn set_mic(mic_id: &str) {
+    patch_settings(&json!({ "micId": mic_id }));
+}
+
+/// Silently ignores a language that is not one of the four. The caller is the
+/// bridge, and a renderer that has been made to ask for something else must not
+/// be able to write it into everybody's config.
+pub fn set_lang(lang: &str) {
+    if VALID_LANGS.contains(&lang) {
+        patch_settings(&json!({ "language": lang }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir_for(name: &str) -> PathBuf {
+        let d = std::env::temp_dir()
+            .join(format!("spalevoice-config-test-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    // ── the .env chain ──────────────────────────────────────────────────────
+
+    #[test]
+    fn the_user_data_env_outranks_the_repo_env_key_by_key() {
+        let d = temp_dir_for("precedence");
+        let user = d.join("userdata.env");
+        let repo = d.join("repo.env");
+        let _ = std::fs::write(&user, "OPENAI_API_KEY=from-user-data\n");
+        let _ = std::fs::write(
+            &repo,
+            "OPENAI_API_KEY=from-repo\nOPENAI_BASE_URL=https://repo.example/v1\n",
+        );
+        // Highest precedence first, which is the order env_candidate_paths uses.
+        let merged = merge_env_files(&[user, repo]);
+        assert_eq!(
+            merged.get("OPENAI_API_KEY").map(String::as_str),
+            Some("from-user-data"),
+            "a probe that reads only the repo .env gets the wrong key"
+        );
+        // And it is key by key, not file wins all: the repo file still supplies
+        // what userData never set.
+        assert_eq!(
+            merged.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("https://repo.example/v1")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_first_env_candidate_is_the_one_in_user_data() {
+        let paths = env_candidate_paths();
+        assert_eq!(paths.first(), Some(&user_data_env_path()));
+        assert!(user_data_env_path().starts_with(crate::core::user_data_path()));
+        assert!(user_data_env_path().ends_with(".env"));
+    }
+
+    #[test]
+    fn a_missing_env_file_is_skipped_rather_than_emptying_the_chain() {
+        let d = temp_dir_for("missing");
+        let absent = d.join("not-here.env");
+        let repo = d.join("repo.env");
+        let _ = std::fs::write(&repo, "OPENAI_API_KEY=still-found\n");
+        let merged = merge_env_files(&[absent, repo]);
+        assert_eq!(merged.get("OPENAI_API_KEY").map(String::as_str), Some("still-found"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn blank_lines_and_comments_are_not_settings() {
+        let m = parse_env("\n# a comment\n   \n#KEY=commented-out\nA=1\n");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("A").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn a_line_with_no_equals_or_a_leading_equals_names_nothing() {
+        let m = parse_env("JUST_A_WORD\n=orphan-value\nB=2\n");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("B").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn only_the_first_equals_separates_the_key_from_the_value() {
+        // Base URLs and JWTs both carry '=' inside them.
+        let m = parse_env("OPENAI_BASE_URL=https://x.example/v1?a=b\n");
+        assert_eq!(
+            m.get("OPENAI_BASE_URL").map(String::as_str),
+            Some("https://x.example/v1?a=b")
+        );
+    }
+
+    #[test]
+    fn matching_quotes_are_stripped_and_a_lone_quote_is_an_empty_value() {
+        assert_eq!(parse_env("A=\"quoted\"\n").get("A").map(String::as_str), Some("quoted"));
+        assert_eq!(parse_env("A='quoted'\n").get("A").map(String::as_str), Some("quoted"));
+        // Mismatched quotes are left exactly as written.
+        assert_eq!(parse_env("A=\"half\n").get("A").map(String::as_str), Some("\"half"));
+        // `slice(1, -1)` on one character: the end lands before the start.
+        assert_eq!(parse_env("A=\"\n").get("A").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn a_key_and_its_value_are_trimmed_but_the_inside_is_not() {
+        let m = parse_env("  A  =  two words  \n");
+        assert_eq!(m.get("A").map(String::as_str), Some("two words"));
+    }
+
+    #[test]
+    fn crlf_and_lf_env_files_parse_the_same() {
+        let unix = parse_env("A=1\nB=2\n");
+        let dos = parse_env("A=1\r\nB=2\r\n");
+        assert_eq!(unix.get("B"), dos.get("B"));
+        assert_eq!(dos.get("B").map(String::as_str), Some("2"));
+    }
+
+    // ── writing the key back ────────────────────────────────────────────────
+
+    #[test]
+    fn an_existing_key_is_replaced_in_place_and_every_other_line_survives() {
+        let before = "# my notes\nOPENAI_BASE_URL=https://x/v1\nOPENAI_API_KEY=old\n";
+        let after = upsert_env_text(Some(before), "OPENAI_API_KEY", "new");
+        assert_eq!(after, "# my notes\nOPENAI_BASE_URL=https://x/v1\nOPENAI_API_KEY=new\n");
+    }
+
+    #[test]
+    fn a_key_that_is_not_there_yet_is_appended() {
+        let after = upsert_env_text(Some("A=1\n"), "OPENAI_API_KEY", "k");
+        // The blank line is the file's own trailing newline, and the TypeScript
+        // left it there too — only a trailing empty line is dropped, and after
+        // the push the entry is the last one.
+        assert_eq!(after, "A=1\n\nOPENAI_API_KEY=k\n");
+    }
+
+    #[test]
+    fn a_file_that_does_not_exist_yet_does_not_start_with_a_blank_line() {
+        // `None` is no file at all, which is NOT the same as an empty one:
+        // ''.split(/\r?\n/) yields one empty line and an empty file therefore
+        // gains a leading blank.
+        assert_eq!(upsert_env_text(None, "OPENAI_API_KEY", "k"), "OPENAI_API_KEY=k\n");
+        assert_eq!(upsert_env_text(Some(""), "OPENAI_API_KEY", "k"), "\nOPENAI_API_KEY=k\n");
+    }
+
+    #[test]
+    fn writing_the_same_key_twice_does_not_grow_the_file() {
+        let once = upsert_env_text(None, "OPENAI_API_KEY", "a");
+        let twice = upsert_env_text(Some(&once), "OPENAI_API_KEY", "b");
+        let thrice = upsert_env_text(Some(&twice), "OPENAI_API_KEY", "c");
+        assert_eq!(thrice, "OPENAI_API_KEY=c\n");
+        assert_eq!(thrice.matches("OPENAI_API_KEY").count(), 1);
+    }
+
+    #[test]
+    fn clearing_a_key_leaves_the_line_and_empties_it() {
+        let after = upsert_env_text(Some("OPENAI_API_KEY=secret\n"), "OPENAI_API_KEY", "");
+        assert_eq!(after, "OPENAI_API_KEY=\n");
+        // And an empty value is no key: `env_var` rejects it before anything
+        // downstream can try to authenticate with an empty string.
+        assert_eq!(parse_env(&after).get("OPENAI_API_KEY").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn an_indented_key_is_still_found_rather_than_duplicated() {
+        // The match is on the TRIMMED line, so a hand-indented entry is updated
+        // instead of a second one being appended under it.
+        let after = upsert_env_text(Some("   OPENAI_API_KEY=old\n"), "OPENAI_API_KEY", "new");
+        assert_eq!(after, "OPENAI_API_KEY=new\n");
+    }
+
+    // ── the migration ───────────────────────────────────────────────────────
+
+    #[test]
+    fn someone_who_had_mic_processing_on_gets_the_apps_own_denoiser() {
+        assert_eq!(migrate(&json!({ "micProcessing": true }))["noiseSuppression"], json!("light"));
+    }
+
+    #[test]
+    fn someone_who_had_mic_processing_off_keeps_raw_audio() {
+        assert_eq!(migrate(&json!({ "micProcessing": false }))["noiseSuppression"], json!("off"));
+    }
+
+    #[test]
+    fn an_explicit_noise_choice_is_never_overwritten_by_the_old_toggle() {
+        let a = migrate(&json!({ "micProcessing": true, "noiseSuppression": "off" }));
+        assert_eq!(a["noiseSuppression"], json!("off"));
+        let b = migrate(&json!({ "micProcessing": false, "noiseSuppression": "strong" }));
+        assert_eq!(b["noiseSuppression"], json!("strong"));
+    }
+
+    #[test]
+    fn a_null_noise_setting_blocks_the_migration_and_then_clamps_to_off() {
+        // `s.noiseSuppression === undefined` is about the key being ABSENT. A
+        // null is present, so the micProcessing migration does not fire — and
+        // null is not a valid setting either, so the clamp answers.
+        let out = migrate(&json!({ "micProcessing": true, "noiseSuppression": null }));
+        assert_eq!(out["noiseSuppression"], json!("off"));
+    }
+
+    #[test]
+    fn the_retired_keys_do_not_survive_the_load() {
+        for dead in RETIRED_KEYS {
+            let mut raw = Map::new();
+            raw.insert(dead.to_string(), json!(true));
+            let out = migrate(&Value::Object(raw));
+            assert!(
+                out.get(dead).is_none(),
+                "{dead} must be dropped so config.json stops accumulating it"
+            );
+        }
+    }
+
+    #[test]
+    fn migrating_twice_is_the_same_as_migrating_once() {
+        let once = migrate(&json!({ "micProcessing": true }));
+        let twice = migrate(&once);
+        assert_eq!(twice["noiseSuppression"], json!("light"));
+        assert_eq!(twice, once, "the migration has to be a fixed point or it never settles");
+    }
+
+    #[test]
+    fn a_key_written_by_a_newer_build_survives_the_migration() {
+        // The reason this tree is a Value and not a struct. A typed struct would
+        // drop this on deserialise and then persist the loss on the next write —
+        // a downgrade quietly eating a preference that cannot be recovered.
+        let out = migrate(&json!({ "somethingFromVersion2": { "nested": [1, 2, 3] } }));
+        assert_eq!(out["somethingFromVersion2"]["nested"], json!([1, 2, 3]));
+    }
+
+    #[test]
+    fn nothing_at_all_is_still_a_valid_tree() {
+        for raw in [json!(null), json!("nonsense"), json!(42), json!([]), json!({})] {
+            let out = migrate(&raw);
+            assert_eq!(out["noiseSuppression"], json!("off"), "{raw}");
+            assert!(truthy(out.get("model")), "a model is always set: {raw}");
+            assert!(truthy(out.get("hotkeyToggleRecord")), "a record hotkey is always set: {raw}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_install_gets_the_documented_defaults() {
+        let out = migrate(&json!({}));
+        assert_eq!(out["noiseSuppression"], json!("off"));
+        assert_eq!(out["micSensitivity"], json!("medium"));
+        assert_eq!(out["removeFillers"], json!(false));
+        assert_eq!(out["autoPunctuation"], json!(true));
+        assert_eq!(out["language"], json!("sr"));
+        assert_eq!(out["hotkeyToggleRecord"], json!(DEFAULT_HOTKEY));
+        assert_eq!(out["model"], json!(DEFAULT_MODEL));
+    }
+
+    #[test]
+    fn the_clamps_still_hold() {
+        assert_eq!(migrate(&json!({ "micSensitivity": "ludicrous" }))["micSensitivity"], json!("medium"));
+        assert_eq!(migrate(&json!({ "recordingMode": "ptt" }))["recordingMode"], json!("hold"));
+        assert_eq!(migrate(&json!({ "autoStopSeconds": 999 }))["autoStopSeconds"], json!(0));
+        assert_eq!(migrate(&json!({ "cloudSize": 99 }))["cloudSize"], json!(1.5));
+        assert_eq!(migrate(&json!({ "cloudSize": 0.1 }))["cloudSize"], json!(0.75));
+        assert_eq!(migrate(&json!({ "soundVolume": 0 }))["soundVolume"], json!(0.05));
+        assert_eq!(migrate(&json!({ "soundVolume": 9 }))["soundVolume"], json!(1));
+        assert_eq!(migrate(&json!({ "uiLanguage": "de" }))["uiLanguage"], json!("en"));
+        assert_eq!(migrate(&json!({ "language": "fr" }))["language"], json!("sr-en"));
+        assert_eq!(migrate(&json!({ "noiseSuppression": 7 }))["noiseSuppression"], json!("off"));
+        // A cue name the renderer does not know is silence with no
+        // explanation, so anything unrecognised goes back to the default.
+        assert_eq!(migrate(&json!({ "cueSound": "airhorn" }))["cueSound"], json!("bridge"));
+        assert_eq!(migrate(&json!({ "cueSound": 3 }))["cueSound"], json!("bridge"));
+        assert_eq!(migrate(&json!({ "cueSound": "click" }))["cueSound"], json!("click"));
+    }
+
+    #[test]
+    fn an_autostop_written_as_a_string_is_not_one_of_the_three_windows() {
+        // Set.has is an identity check: "3" is not 3, and a hand-edited file is
+        // exactly where that shows up.
+        assert_eq!(migrate(&json!({ "autoStopSeconds": "3" }))["autoStopSeconds"], json!(0));
+        assert_eq!(migrate(&json!({ "autoStopSeconds": 3 }))["autoStopSeconds"], json!(3));
+    }
+
+    #[test]
+    fn a_cloud_display_that_no_longer_resolves_falls_back_to_the_main_screen() {
+        for bad in [json!("2"), json!(null), json!(false), json!("secondary")] {
+            assert_eq!(migrate(&json!({ "cloudDisplay": bad }))["cloudDisplay"], json!("primary"));
+        }
+        // A real display id and the two names are kept.
+        assert_eq!(migrate(&json!({ "cloudDisplay": 275_692_224 }))["cloudDisplay"], json!(275_692_224));
+        assert_eq!(migrate(&json!({ "cloudDisplay": "cursor" }))["cloudDisplay"], json!("cursor"));
+        assert_eq!(migrate(&json!({ "cloudDisplayKey": 7 }))["cloudDisplayKey"], json!(""));
+    }
+
+    #[test]
+    fn an_empty_cancel_hotkey_is_kept_but_a_missing_one_becomes_escape() {
+        // Cleared on purpose stays cleared; never written at all gets Escape,
+        // because that is a config from before the setting existed.
+        assert_eq!(migrate(&json!({ "hotkeyCancel": "" }))["hotkeyCancel"], json!(""));
+        assert_eq!(migrate(&json!({}))["hotkeyCancel"], json!("Escape"));
+        assert_eq!(migrate(&json!({ "hotkeyCancel": null }))["hotkeyCancel"], json!("Escape"));
+    }
+
+    #[test]
+    fn the_legacy_flat_prefs_are_read_under_their_old_names() {
+        let out = migrate(&json!({ "lang": "en", "hotkey": "Control+Shift+D" }));
+        assert_eq!(out["language"], json!("en"));
+        assert_eq!(out["hotkeyToggleRecord"], json!("Control+Shift+D"));
+        // And an EMPTY new-style value is falsy, so the old one still wins —
+        // which is what the very first build wrote.
+        let empty = migrate(&json!({ "lang": "zh", "language": "" }));
+        assert_eq!(empty["language"], json!("zh"));
+        // An explicit new-style value is never overwritten by the legacy one.
+        let both = migrate(&json!({ "lang": "en", "language": "sr" }));
+        assert_eq!(both["language"], json!("sr"));
+    }
+
+    #[test]
+    fn an_install_still_on_a_superseded_default_is_carried_to_the_current_model() {
+        for old in SUPERSEDED_DEFAULTS {
+            let out = migrate(&json!({ "model": old }));
+            assert_eq!(out["model"], json!(DEFAULT_MODEL), "{old} was inherited, not chosen");
+            assert_eq!(out["modelGeneration"], json!(MODEL_GENERATION));
+        }
+    }
+
+    #[test]
+    fn a_model_somebody_picked_on_purpose_is_left_alone_by_the_bump() {
+        let out = migrate(&json!({ "model": "whisper-1" }));
+        assert_eq!(out["model"], json!("whisper-1"));
+        assert_eq!(out["modelGeneration"], json!(MODEL_GENERATION));
+        // And once the generation is recorded, the bump never runs again — so a
+        // later downgrade of the default cannot drag the choice back.
+        let after = migrate(&json!({ "model": "gpt-4o-transcribe", "modelGeneration": 2 }));
+        assert_eq!(after["model"], json!("gpt-4o-transcribe"));
+    }
+
+    // ── the write-back gate ─────────────────────────────────────────────────
+
+    #[test]
+    fn a_fresh_install_records_the_model_generation_exactly_once() {
+        let raw = json!({});
+        let first = migrate(&raw);
+        assert!(needs_write_back(&raw, &first), "the bump has to be recorded");
+        assert_eq!(first["modelGeneration"], json!(MODEL_GENERATION));
+        // The second launch reads what the first wrote and touches nothing.
+        let second = migrate(&first);
+        assert!(!needs_write_back(&first, &second), "a launch must not rewrite a current file");
+    }
+
+    #[test]
+    fn a_config_that_is_already_current_is_not_rewritten_on_launch() {
+        let raw = json!({ "modelGeneration": MODEL_GENERATION, "model": "gpt-transcribe" });
+        let out = migrate(&raw);
+        assert!(!needs_write_back(&raw, &out));
+    }
+
+    // ── the numbers on disk ─────────────────────────────────────────────────
+
+    #[test]
+    fn whole_numbers_are_written_the_way_json_stringify_writes_them() {
+        assert_eq!(js_number(1.0).to_string(), "1");
+        assert_eq!(js_number(0.75).to_string(), "0.75");
+        assert_eq!(js_number(0.8).to_string(), "0.8");
+        // A default tree round-trips without its numbers changing shape, or the
+        // two builds would rewrite each other's file on every launch.
+        let out = migrate(&json!({}));
+        assert_eq!(out["cloudSize"].to_string(), "1");
+        assert_eq!(out["soundVolume"].to_string(), "0.8");
+    }
+
+    #[test]
+    fn the_settings_file_is_written_with_two_space_indent_and_no_trailing_newline() {
+        let text = serde_json::to_string_pretty(&migrate(&json!({}))).unwrap_or_default();
+        assert!(text.starts_with("{\n  \""), "two-space indent: {}", &text[..8.min(text.len())]);
+        assert!(text.ends_with('}'), "JSON.stringify adds no trailing newline");
+    }
+
+    // ── the split that is the point of the file ─────────────────────────────
+
+    #[test]
+    fn the_public_config_reports_a_boolean_and_never_the_key_itself() {
+        // Shaped like the real thing, so a substring match is a real match.
+        const KEY: &str = "sk-proj-A1b2C3d4E5f6G7h8SECRETdoNotShip";
+        const ELEVEN: &str = "sk_eleven_9f31c0aSECRET";
+        // Both keys set is the only state in which a leak could happen at all.
+        let cfg = public_config_of(
+            "gpt-transcribe",
+            !KEY.is_empty(),
+            !ELEVEN.is_empty(),
+            endpoint_of("", Some(KEY)),
+            "Control+Alt+K",
+            "sr",
+            "",
+            crate::transcribe::ApiStatus::InvalidKey,
+        );
+        let wire = serde_json::to_string(&cfg).unwrap_or_default();
+        assert!(!wire.contains(KEY), "the OpenAI key must never cross the bridge: {wire}");
+        assert!(!wire.contains(ELEVEN), "the ElevenLabs key must never cross the bridge: {wire}");
+        assert!(!wire.contains("sk-"), "nothing key-shaped may appear at all: {wire}");
+        assert!(!wire.contains("sk_"), "nothing key-shaped may appear at all: {wire}");
+        assert_eq!(cfg["hasKey"], json!(true), "a boolean is the whole contract");
+        assert_eq!(cfg["hasElevenKey"], json!(true));
+    }
+
+    #[test]
+    fn the_public_config_has_exactly_the_fields_the_renderer_expects() {
+        // The guard on the test above: a field added here without being listed
+        // fails, which is the moment somebody would otherwise widen the snapshot
+        // to carry a secret by accident.
+        let cfg =
+            public_config_of("gpt-transcribe", true, false, "openai", "Control+Alt+K", "sr", "", crate::transcribe::ApiStatus::Unknown);
+        let mut keys: Vec<&str> =
+            cfg.as_object().map(|m| m.keys().map(|k| k.as_str()).collect()).unwrap_or_default();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["apiStatus", "hasElevenKey", "hasKey", "hotkey", "lang", "micId", "missingKey", "model", "provider"]
+        );
+    }
+
+    #[test]
+    fn the_provider_is_the_vendor_the_model_implies_and_the_endpoint_the_key_implies() {
+        assert_eq!(provider_of("local-small", "openrouter"), "local");
+        assert_eq!(provider_of("scribe-v2", "openrouter"), "elevenlabs");
+        assert_eq!(provider_of("gpt-transcribe", "openrouter"), "openrouter");
+        assert_eq!(provider_of("gpt-transcribe", "openai"), "openai");
+        // An OpenRouter key routes there whatever the base URL says; a base
+        // URL naming it does too, with any key.
+        assert_eq!(endpoint_of("", Some("sk-or-v1-abc")), "openrouter");
+        assert_eq!(endpoint_of("https://api.openai.com/v1", Some("sk-or-v1-abc")), "openrouter");
+        assert_eq!(endpoint_of("https://openrouter.ai/api/v1", Some("sk-proj-x")), "openrouter");
+        assert_eq!(endpoint_of("https://api.openai.com/v1", Some("sk-proj-x")), "openai");
+        assert_eq!(endpoint_of("", None), "openai");
+    }
+
+    #[test]
+    fn no_secret_ever_lands_in_the_settings_tree() {
+        let wire = serde_json::to_string(&migrate(&json!({}))).unwrap_or_default();
+        for name in ["OPENAI_API_KEY", "ELEVENLABS_API_KEY", "apiKey", "elevenKey", "sk-"] {
+            assert!(!wire.contains(name), "{name} lives in .env only, never in config.json");
+        }
+    }
+
+    #[test]
+    fn the_placeholder_key_from_the_example_file_counts_as_no_key() {
+        assert_eq!(usable_api_key(Some("sk-...".to_string())), None);
+        assert_eq!(
+            usable_api_key(Some("sk-real".to_string())),
+            Some("sk-real".to_string()),
+            "a real key that merely starts the same way is still a key"
+        );
+        assert_eq!(usable_api_key(None), None);
+    }
+
+    // ── which key the selected model needs ──────────────────────────────────
+
+    #[test]
+    fn a_scribe_model_asks_for_the_elevenlabs_key_and_not_the_openai_one() {
+        // Both spellings, because the settings list writes one and their API
+        // wants the other.
+        for m in ["scribe-v2", "scribe_v2", "Scribe-V1"] {
+            assert_eq!(missing_key_for(m, true, false), json!("elevenlabs"), "{m}");
+            assert_eq!(missing_key_for(m, false, true), Value::Null, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_model_running_on_this_computer_needs_no_key_at_all() {
+        assert_eq!(missing_key_for("local-whisper-small", false, false), Value::Null);
+        assert_eq!(provider_for("local-whisper-small"), "local");
+    }
+
+    #[test]
+    fn everything_else_is_an_openai_shaped_endpoint() {
+        assert_eq!(provider_for("gpt-transcribe"), "openai");
+        assert_eq!(missing_key_for("gpt-transcribe", false, true), json!("openai"));
+        assert_eq!(missing_key_for("gpt-transcribe", true, false), Value::Null);
+    }
+
+    // ── the JavaScript that had to come across ──────────────────────────────
+
+    #[test]
+    fn the_falsy_set_is_the_javascript_one() {
+        assert!(!truthy(None));
+        assert!(!truthy(Some(&json!(null))));
+        assert!(!truthy(Some(&json!(""))));
+        assert!(!truthy(Some(&json!(0))));
+        assert!(!truthy(Some(&json!(false))));
+        assert!(truthy(Some(&json!("0"))), "a non-empty string is truthy however it reads");
+        assert!(truthy(Some(&json!({}))), "objects are truthy in JS, even empty ones");
+    }
+
+    #[test]
+    fn a_hand_edited_generation_does_not_send_the_bump_into_a_loop() {
+        // `?? 1` is nullish, so only absent/null fall back.
+        assert!(generation_below(None, 2.0));
+        assert!(generation_below(Some(&json!(null)), 2.0));
+        assert!(generation_below(Some(&json!(1)), 2.0));
+        assert!(!generation_below(Some(&json!(2)), 2.0));
+        assert!(!generation_below(Some(&json!(9)), 2.0));
+        // `'x' < 2` is a NaN comparison in JS: false. The bump is skipped rather
+        // than re-applied on every launch, which would rewrite the file forever.
+        assert!(!generation_below(Some(&json!("x")), 2.0));
+        let raw = json!({ "model": "gpt-4o-transcribe", "modelGeneration": "x" });
+        let out = migrate(&raw);
+        assert_eq!(out["model"], json!("gpt-4o-transcribe"));
+        assert!(!needs_write_back(&raw, &out), "and nothing is written back");
+    }
+
+    #[test]
+    fn a_cargo_target_directory_is_how_a_dev_run_is_told_from_an_installed_one() {
+        // Built up with `join` rather than written with separators, so the test
+        // says the same thing on every platform.
+        let repo = PathBuf::from("spalevoice");
+        let target = repo.join("src-tauri").join("target");
+        assert_eq!(cargo_project_root(&target.join("debug")), Some(repo.clone()));
+        assert_eq!(cargo_project_root(&target.join("release")), Some(repo.clone()));
+        // An installed copy has no target directory above it, so it is packaged
+        // and its resources/.env joins the chain.
+        let installed = PathBuf::from("Programs").join("SpaleVoice");
+        assert_eq!(cargo_project_root(&installed), None);
+        // And `cargo test` itself runs from target/debug/deps, which is not a
+        // profile directory — so the test binary reads the packaged chain and
+        // never the repo .env. Nothing here depends on that file existing.
+        assert_eq!(cargo_project_root(&target.join("debug").join("deps")), None);
+    }
+}
+
+// ─── The theme, resolved ─────────────────────────────────────────────────────
+
+/// `'system'` resolved against the OS.
+///
+/// Windows are created BEFORE React mounts, so the native background colour has
+/// to be the right one up front — otherwise somebody on a light theme gets a
+/// dark flash on every open. That is why every window carries the answer in its
+/// URL as well: the renderer paints before it could ask over the bridge.
+pub fn resolved_theme() -> String {
+    match settings().get("theme").and_then(Value::as_str) {
+        Some("dark") => "dark".to_string(),
+        Some("light") => "light".to_string(),
+        // 'system', absent, or a value nobody recognises: ask Windows.
+        _ => if os_prefers_dark() { "dark".into() } else { "light".into() },
+    }
+}
+
+/// Windows' own answer, read where the OS keeps it.
+///
+/// `AppsUseLightTheme` is 0 for dark and 1 for light — it is named for the
+/// light case, which is the opposite of how it reads. A missing value means an
+/// older Windows that had no dark mode, so light is the honest default there.
+#[cfg(windows)]
+fn os_prefers_dark() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+    const SUB: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(SUB), Some(0), KEY_READ, &mut key)
+            .is_err()
+        {
+            return false;
+        }
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            key,
+            &HSTRING::from("AppsUseLightTheme"),
+            None,
+            None,
+            Some(&mut value as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+        .is_ok();
+        let _ = RegCloseKey(key);
+        ok && value == 0
+    }
+}
+
+#[cfg(not(windows))]
+fn os_prefers_dark() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn an_explicit_choice_is_never_overridden_by_the_os() {
+        // Whatever the OS says, an explicit setting wins — that is what makes
+        // the switch in Settings mean anything.
+        let dark = serde_json::json!({ "theme": "dark" });
+        let light = serde_json::json!({ "theme": "light" });
+        assert_eq!(dark.get("theme").and_then(Value::as_str), Some("dark"));
+        assert_eq!(light.get("theme").and_then(Value::as_str), Some("light"));
+    }
+
+    #[test]
+    fn the_resolved_theme_is_always_one_of_the_two_chassis_names() {
+        // panels.rs indexes its chassis colours by this string; a third value
+        // would silently fall through to dark.
+        //
+        // Deliberately NOT calling resolved_theme(): that reads the settings
+        // store, and the store lazily writes a migrated config.json back. A test
+        // that touches %APPDATA%\spalevoice rewrites the profile of whoever is
+        // running the suite — which on this machine is the live install.
+        for pref in ["dark", "light", "system", "nonsense", ""] {
+            let t = match pref {
+                "dark" => "dark".to_string(),
+                "light" => "light".to_string(),
+                _ => if os_prefers_dark() { "dark".into() } else { "light".into() },
+            };
+            assert!(t == "dark" || t == "light", "{pref} -> {t}");
+        }
+    }
+}

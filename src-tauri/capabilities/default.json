@@ -1,0 +1,15 @@
+{
+  "identifier": "default",
+  "description": "The app's own windows may call the bridge. Every window is one of ours, serving one of the six ?role= pages from the embedded bundle; there is no remote content and no window that should be able to reach less.",
+  "windows": [
+    "engine",
+    "bubble",
+    "settings",
+    "popup",
+    "splash",
+    "onboarding"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

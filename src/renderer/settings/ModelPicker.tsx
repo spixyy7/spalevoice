@@ -1,0 +1,538 @@
+import React, { useCallback, useRef, useState } from 'react';
+import { AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Disclosure, Row, Segmented, useSearchQuery } from './controls';
+import type { DictationLang, LocalModelInfo, PublicConfig, ScanStatus, SystemCheck } from '../../shared/types';
+import { t, type UiLang } from '../../shared/i18n';
+import { isLocalModel, providerFor } from '../../shared/models';
+
+// ─── Choosing a model ────────────────────────────────────────────────────────
+// The page used to be three stacked groups: a dropdown of cloud models, two
+// API-key boxes that were always there, and a table of models kept on this
+// computer with a separate "speech engine" to install first. Somebody who only
+// wanted a model on their own machine read two password fields and a red "needs
+// an API key" before they reached it, and then had three buttons to press in
+// the right order (engine, download, use).
+//
+// It asks one question now — which model — and answers it for the model that
+// was picked and for no other: a model kept here says "download it", a cloud
+// model says "paste this vendor's key". Nothing else is on the screen. The
+// engine arrives with the first Whisper model instead of being a step of its
+// own, and the model becomes the one in use the moment what it needs is here.
+
+/** Cloud models, in accuracy order. Only models that actually cover Serbian
+ *  are offered — a few that top the English leaderboards (Microsoft
+ *  MAI-Transcribe, Deepgram Nova-3) don't list Serbian at all, so picking one
+ *  would be a downgrade here, not an upgrade. Bare names; the transcription
+ *  client maps them to the provider's own slug.
+ *
+ *  The names stay as the provider writes them in every language. The line under
+ *  each one is a sentence, and lives in the catalogue as
+ *  `settings.model.hint.<value>`. */
+export const CLOUD_MODELS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'gpt-transcribe', label: 'GPT Transcribe' },
+  { value: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' },
+  { value: 'gpt-4o-mini-transcribe', label: 'GPT-4o Mini Transcribe' },
+  { value: 'whisper-large-v3', label: 'Whisper Large v3' },
+  { value: 'chirp-3', label: 'Google Chirp 3' },
+  { value: 'scribe-v2', label: 'ElevenLabs Scribe v2' },
+];
+export const DEFAULT_MODEL: string = CLOUD_MODELS[0].value;
+
+export const ENGINE_ID = '__engine__';
+
+type Where = 'local' | 'cloud';
+
+const fmtSize = (bytes: number) => {
+  const gb = bytes / 1024 ** 3;
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
+};
+
+/** A model kept here can run: the file is whole, and so is the program that
+ *  runs it. Parakeet and Cohere bring their own with the download. */
+const localReady = (m: LocalModelInfo, engineReady: boolean) =>
+  m.installed && (m.engine === 'sherpa' || engineReady);
+
+/** Whether this model could take the next sentence right now — the one
+ *  question that decides between "use it" and "here is what it still needs".
+ *  Exported because the window keeps the pick while the page is closed and
+ *  switches to it when this turns true. */
+export function modelReady(value: string, models: LocalModelInfo[] | null, cfg: PublicConfig | null): boolean {
+  if (!value) return false;
+  if (isLocalModel(value)) {
+    const m = models?.find((x) => `local-${x.id}` === value);
+    return !!m && localReady(m, !!models?.some((x) => x.id === ENGINE_ID && x.installed));
+  }
+  return providerFor(value) === 'elevenlabs' ? !!cfg?.hasElevenKey : !!cfg?.hasKey;
+}
+
+/** The one to take if you do not want to read eight descriptions. It repeats
+ *  what the catalogue already says about each model ("the most accurate for
+ *  Serbian", "more accurate at English than any Whisper here") for the language
+ *  being dictated, and steps down when this computer is too small for it. */
+function recommendedFor(lang: DictationLang, where: Where, locals: LocalModelInfo[]): string | null {
+  if (where === 'cloud') return lang === 'sr' ? 'scribe-v2' : 'gpt-transcribe';
+  const order = lang === 'sr' ? ['large-v3-sr', 'small-sr', 'small']
+    : lang === 'en' ? ['parakeet-v2', 'large-v3-turbo', 'small']
+    : ['large-v3-turbo', 'medium', 'small'];
+  const id = order.find((x) => locals.some((m) => m.id === x && m.enoughRam && (m.installed || m.enoughDisk)));
+  return id ? `local-${id}` : null;
+}
+
+export const ModelPicker: React.FC<{
+  lang: UiLang;
+  dictationLang: DictationLang;
+  /** The model the next sentence goes to. */
+  inUse: string;
+  /** The model the person asked for, when it is not in use yet because it is
+   *  still waiting for a download or a key. Owned by the window, so leaving
+   *  this page during a long download does not forget it. */
+  picked: string | null;
+  onPick: (value: string) => void;
+  cfg: PublicConfig | null;
+  models: LocalModelInfo[] | null;
+  sys: SystemCheck | null;
+  scan: ScanStatus | null;
+  onScan: () => void;
+  refreshConfig: () => Promise<void>;
+  flash: (kind: 'ok' | 'err', msg: string) => void;
+}> = ({ lang, dictationLang, inUse, picked, onPick, cfg, models, sys, scan, onScan, refreshConfig, flash }) => {
+  const q = useSearchQuery();
+  const [tab, setTab] = useState<Where | null>(null);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [editKey, setEditKey] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  /** Downloads the person stopped themselves, by id. */
+  const cancelled = useRef(new Set<string>());
+
+  const eng =models?.find((m) => m.id === ENGINE_ID);
+  const engineReady = !!eng?.installed;
+  const locals = (models ?? []).filter((m) => m.id !== ENGINE_ID);
+
+  const shown = picked ?? inUse;
+  // The tab follows the model being looked at until somebody presses the other
+  // one: opening the page on the half that does not hold your model would make
+  // the list look like nothing is selected.
+  const where: Where = tab ?? (isLocalModel(shown) ? 'local' : 'cloud');
+
+  /** What a model kept here is good for, in the window's language. The host
+   *  only knows the English line, and it stays the fallback for a model this
+   *  catalogue has no sentence for. */
+  const noteFor = (m: LocalModelInfo) => {
+    const key = `models.note.${m.id}`;
+    const said = t(lang, key);
+    return said === key ? m.note : said;
+  };
+
+  const pick = (value: string) => {
+    setKeyDraft('');
+    setShowKey(false);
+    setEditKey(false);
+    onPick(value);
+  };
+
+  /** Fetch what a model kept here is missing: the engine first when a Whisper
+   *  model has none (8 MB, a few seconds), then the model. One button, because
+   *  "install the engine" was a step nobody knew they had to take. */
+  const fetchLocal = useCallback(async (m: LocalModelInfo) => {
+    // A download somebody cancelled comes back as a failure too. It is not
+    // one, and a red toast for pressing Cancel would be the window arguing.
+    const failed = (id: string, r: { ok: boolean; error?: string } | undefined) => {
+      if (r?.ok) return false;
+      if (!cancelled.current.delete(id)) flash('err', r?.error || t(lang, 'models.failed.download'));
+      return true;
+    };
+    try {
+      if (m.engine !== 'sherpa' && !engineReady && !eng?.state) {
+        if (failed(ENGINE_ID, await window.spaleVoice.modelDownload(ENGINE_ID))) return;
+      }
+      if (!m.installed) failed(m.id, await window.spaleVoice.modelDownload(m.id));
+    } catch { flash('err', t(lang, 'models.failed.download')); }
+  }, [engineReady, eng?.state, flash, lang]);
+
+  const cancel = (id: string) => {
+    cancelled.current.add(id);
+    window.spaleVoice.modelCancel(id);
+  };
+
+  const removeLocal = useCallback(async (m: LocalModelInfo) => {
+    try {
+      const r = await window.spaleVoice.modelDelete(m.id);
+      if (!r?.ok && r?.error) flash('err', r.error);
+    } catch { flash('err', t(lang, 'models.failed.delete')); }
+  }, [flash, lang]);
+
+  const saveKey = useCallback(async (vendor: 'openai' | 'elevenlabs') => {
+    const k = keyDraft.trim();
+    if (!k) return;
+    try {
+      if (vendor === 'elevenlabs') await window.spaleVoice.setElevenKey(k);
+      else await window.spaleVoice.setKey(k);
+      setKeyDraft('');
+      setEditKey(false);
+      await refreshConfig();
+      flash('ok', t(lang, vendor === 'elevenlabs' ? 'settings.toast.saved.eleven' : 'settings.toast.saved.key'));
+    } catch { flash('err', t(lang, 'settings.toast.failed.key')); }
+  }, [keyDraft, refreshConfig, flash, lang]);
+
+  const removeKey = useCallback(async (vendor: 'openai' | 'elevenlabs') => {
+    try {
+      if (vendor === 'elevenlabs') await window.spaleVoice.clearElevenKey();
+      else await window.spaleVoice.clearKey();
+      setEditKey(false);
+      await refreshConfig();
+      flash('ok', t(lang, vendor === 'elevenlabs' ? 'settings.toast.cleared.eleven' : 'settings.toast.removed.key'));
+    } catch { flash('err', t(lang, 'settings.toast.failed.clear')); }
+  }, [refreshConfig, flash, lang]);
+
+  // ── One row ──
+  // The whole line is the control: a radio that says which model you asked
+  // for. What it still needs is written at its right-hand end, so the list
+  // answers "key or download?" before anything is clicked.
+  const row = (o: {
+    value: string; name: string; note: React.ReactNode; meta: string;
+    state: React.ReactNode; stateKind?: 'ok' | 'fault';
+    disabled?: boolean; trailing?: React.ReactNode; panel: React.ReactNode;
+    recommended: boolean;
+  }) => {
+    const isPicked = shown === o.value;
+    return (
+      <div key={o.value} className={`sv-mp-row${isPicked ? ' picked' : ''}`}>
+        <div className="sv-mp-line">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={isPicked}
+            className="sv-mp-pick"
+            disabled={o.disabled}
+            onClick={() => pick(o.value)}
+          >
+            <span className="sv-mp-dot" aria-hidden="true" />
+            <span className="sv-mp-text">
+              <span className="sv-mp-name">
+                {o.name}
+                {o.recommended && <span className="sv-mp-tag">{t(lang, 'models.recommended')}</span>}
+              </span>
+              <span className="sv-mp-note">{o.note}</span>
+            </span>
+            <span className="sv-mp-side">
+              <span className="sv-mp-meta">{o.meta}</span>
+              {o.state && <span className={`sv-mp-state${o.stateKind ? ` ${o.stateKind}` : ''}`}>{o.state}</span>}
+            </span>
+          </button>
+          {o.trailing}
+        </div>
+        {isPicked && o.panel}
+      </div>
+    );
+  };
+
+  /** The two numbered steps under a model that cannot run yet. Numbered
+   *  because they are a sequence: the second happens by itself once the first
+   *  is done. */
+  const steps = (first: { title: string; note: string; action?: React.ReactNode; below?: React.ReactNode }, afterNote: string) => (
+    <ol className="sv-mp-panel sv-mp-steps">
+      <li className="sv-mp-step now">
+        <span className="sv-mp-num">1</span>
+        <div className="sv-mp-step-body">
+          <div className="sv-mp-step-head">
+            <div className="sv-mp-step-text">
+              <div className="sv-mp-step-title">{first.title}</div>
+              <div className="sv-mp-step-note">{first.note}</div>
+            </div>
+            {first.action}
+          </div>
+          {first.below}
+        </div>
+      </li>
+      <li className="sv-mp-step">
+        <span className="sv-mp-num">2</span>
+        <div className="sv-mp-step-body">
+          <div className="sv-mp-step-title">{t(lang, 'models.step.ready')}</div>
+          <div className="sv-mp-step-note">{afterNote}</div>
+        </div>
+      </li>
+    </ol>
+  );
+
+  const bar = (percent: number) => (
+    <div className="sv-mp-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+      <i style={{ width: `${Math.max(2, Math.min(100, percent))}%` }} />
+    </div>
+  );
+
+  // ── A model kept on this computer ──
+  const localRow = (m: LocalModelInfo) => {
+    const value = `local-${m.id}`;
+    const using = inUse === value;
+    const ready = localReady(m, engineReady);
+    const needsEngine = m.engine !== 'sherpa' && !engineReady;
+    const blocked = m.installed ? null
+      : !m.enoughRam ? t(lang, 'settings.local.needram', { need: m.minRamGb, have: sys?.totalRamGb ?? '?' })
+      : !m.enoughDisk ? t(lang, 'settings.local.needdisk') : null;
+    // While the engine is arriving for this model, its progress is the model's.
+    const busy = m.state ?? (shown === value && needsEngine ? eng?.state ?? null : null);
+
+    const state = busy
+      ? (busy.unpacking ? t(lang, 'settings.local.unpacking') : `${busy.percent}%`)
+      : using && ready ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
+      : ready ? t(lang, 'models.state.downloaded')
+      : blocked ? null
+      : t(lang, 'models.state.needs.download');
+
+    let panel: React.ReactNode;
+    if (ready) {
+      panel = (
+        <div className="sv-mp-panel sv-mp-done">
+          <Check size={14} className="sv-mp-ok" />
+          <span className="sv-mp-done-text">{t(lang, 'models.ready.local')}</span>
+          {m.state && (
+            <button className="sv-btn danger" onClick={() => cancel(m.id)}>
+              {t(lang, 'settings.local.updating', { percent: m.state.percent })}
+            </button>
+          )}
+        </div>
+      );
+    } else {
+      const title = !m.installed
+        ? t(lang, m.damaged ? 'models.step.repair' : 'models.step.download', { size: fmtSize(m.bytes) })
+        : t(lang, 'models.step.engine');
+      const action = busy?.unpacking
+        ? <button className="sv-btn" disabled>{t(lang, 'settings.local.unpacking')}</button>
+        : busy
+          ? (
+            <button className="sv-btn danger" onClick={() => cancel(m.state ? m.id : ENGINE_ID)}>
+              {t(lang, 'settings.local.cancel', { percent: busy.percent })}
+            </button>
+          )
+          : (
+            <button className="sv-btn solid" disabled={!!blocked} onClick={() => void fetchLocal(m)}>
+              {m.damaged ? <RotateCcw size={12} /> : <Download size={12} />}
+              {t(lang, m.damaged ? 'settings.local.repair' : 'settings.local.download')}
+            </button>
+          );
+      panel = steps(
+        { title, note: blocked ?? t(lang, 'models.step.download.note'), action, below: busy && !busy.unpacking ? bar(busy.percent) : undefined },
+        t(lang, 'models.step.ready.note.download'),
+      );
+    }
+
+    return row({
+      value,
+      name: m.name,
+      note: m.foreignPath ? t(lang, 'settings.local.already', { path: m.foreignPath }) : (blocked ?? noteFor(m)),
+      meta: fmtSize(m.bytes),
+      state,
+      stateKind: using && ready ? 'ok' : using && !busy ? 'fault' : undefined,
+      // Too big for this machine and not here: there is nothing to set up.
+      disabled: !!blocked && !using,
+      // A copy we found rather than fetched is not ours to remove, and the one
+      // in use is not removed from under the next sentence.
+      trailing: m.installed && !m.foreignPath && !using && !m.state ? (
+        <button
+          type="button"
+          className="sv-mp-trash"
+          title={t(lang, 'models.delete', { model: m.name })}
+          aria-label={t(lang, 'models.delete', { model: m.name })}
+          onClick={() => void removeLocal(m)}
+        >
+          <Trash2 size={14} />
+        </button>
+      ) : undefined,
+      panel,
+      recommended: recommendedFor(dictationLang, 'local', locals) === value,
+    });
+  };
+
+  // ── A cloud model ──
+  const cloudRow = (c: { value: string; label: string }) => {
+    const vendor = providerFor(c.value) === 'elevenlabs' ? 'elevenlabs' : 'openai';
+    const has = vendor === 'elevenlabs' ? !!cfg?.hasElevenKey : !!cfg?.hasKey;
+    const using = inUse === c.value;
+    // What the provider last said about the key — only ever about the model in
+    // use, because that is the only one a request has gone out for.
+    const status = using && cfg?.model === c.value ? (cfg.apiStatus ?? 'unknown') : 'unknown';
+    const fault = has && !['unknown', 'working', 'key_valid'].includes(status);
+
+    const keyField = (
+      <div className="sv-keyrow sv-mp-key">
+        <div className="sv-keyinput">
+          <input
+            type={showKey ? 'text' : 'password'}
+            className="sv-input sv-input-mono"
+            placeholder={t(lang, vendor === 'elevenlabs' ? 'models.key.placeholder.eleven' : 'models.key.placeholder.openai')}
+            aria-label={t(lang, vendor === 'elevenlabs' ? 'models.step.key.eleven' : 'models.step.key.openai')}
+            value={keyDraft}
+            onChange={(e) => setKeyDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void saveKey(vendor); }}
+          />
+          <button className="sv-eye" type="button" onClick={() => setShowKey((v) => !v)} aria-label={t(lang, showKey ? 'settings.key.hide' : 'settings.key.show')}>
+            {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+        </div>
+        <button className="sv-btn solid" onClick={() => void saveKey(vendor)} disabled={!keyDraft.trim()}>{t(lang, 'action.save')}</button>
+      </div>
+    );
+
+    const panel = !has
+      ? steps(
+        {
+          title: t(lang, vendor === 'elevenlabs' ? 'models.step.key.eleven' : 'models.step.key.openai'),
+          note: t(lang, vendor === 'elevenlabs' ? 'models.step.key.eleven.note' : 'models.step.key.openai.note'),
+          below: keyField,
+        },
+        t(lang, 'models.step.ready.note.key'),
+      )
+      : (
+        <div className="sv-mp-panel">
+          <div className={`sv-mp-done${fault ? ' fault' : ''}`}>
+            {fault ? <AlertTriangle size={14} /> : <Check size={14} className="sv-mp-ok" />}
+            <span className="sv-mp-done-text">
+              {fault ? `${t(lang, `settings.api.${status}`)}.` : t(lang, 'models.ready.cloud', { status: t(lang, `settings.api.${status}`) })}
+            </span>
+            <button className="sv-btn" onClick={() => { setEditKey((v) => !v); setKeyDraft(''); }}>{t(lang, 'models.key.change')}</button>
+            <button className="sv-btn danger" onClick={() => void removeKey(vendor)}>{t(lang, 'models.key.remove')}</button>
+          </div>
+          {(editKey || fault) && keyField}
+        </div>
+      );
+
+    return row({
+      value: c.value,
+      name: c.label,
+      note: t(lang, `settings.model.hint.${c.value}`),
+      meta: vendor === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI / OpenRouter',
+      state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
+        : fault ? t(lang, 'settings.api.chip')
+        : has ? t(lang, 'models.state.key')
+        : t(lang, 'models.state.needs.key'),
+      stateKind: using && has && !fault ? 'ok' : using ? 'fault' : undefined,
+      panel,
+      recommended: recommendedFor(dictationLang, 'cloud', locals) === c.value,
+    });
+  };
+
+  // ── Find ──
+  // A query shows both halves and narrows them to the models it names. When it
+  // names none (it matched the group itself — "model", "api key"), everything
+  // stays, because hiding every row under a heading that matched is the search
+  // not working.
+  const hit = (...parts: string[]) => {
+    const hay = parts.join(' ').toLowerCase();
+    return q.split(/\s+/).every((w) => hay.includes(w));
+  };
+  const localHits = q ? locals.filter((m) => hit(m.name, noteFor(m), m.id, 'local')) : locals;
+  const cloudHits = q ? CLOUD_MODELS.filter((c) => hit(c.label, c.value, t(lang, `settings.model.hint.${c.value}`), 'cloud')) : CLOUD_MODELS;
+  const noneNamed = !!q && localHits.length === 0 && cloudHits.length === 0;
+  const showLocal = q ? (noneNamed || localHits.length > 0) : where === 'local';
+  const showCloud = q ? (noneNamed || cloudHits.length > 0) : where === 'cloud';
+  const localList = noneNamed ? locals : localHits;
+  const cloudList = noneNamed ? CLOUD_MODELS : cloudHits;
+
+  return (
+    <div className="sv-mp">
+      {!q && (
+        <div className="sv-mp-top">
+          <Segmented<Where>
+            value={where}
+            options={[
+              { value: 'local', label: t(lang, 'models.tab.local') },
+              { value: 'cloud', label: t(lang, 'models.tab.cloud') },
+            ]}
+            onChange={setTab}
+          />
+          <p className="sv-mp-lede">{t(lang, where === 'local' ? 'models.tab.local.desc' : 'models.tab.cloud.desc')}</p>
+        </div>
+      )}
+
+      {showLocal && (
+        <>
+          {q && <h3 className="sv-mp-group">{t(lang, 'models.tab.local')}</h3>}
+          {models === null
+            ? <p className="sv-mp-lede">{t(lang, 'settings.local.reading')}</p>
+            : <div className="sv-mp-list" role="radiogroup" aria-label={t(lang, 'models.tab.local')}>{localList.map(localRow)}</div>}
+        </>
+      )}
+
+      {showCloud && (
+        <>
+          {q && <h3 className="sv-mp-group">{t(lang, 'models.tab.cloud')}</h3>}
+          <div className="sv-mp-list" role="radiogroup" aria-label={t(lang, 'models.tab.cloud')}>{cloudList.map(cloudRow)}</div>
+        </>
+      )}
+
+      {/* Everything that is true about models kept here and that almost nobody
+          needs: the engine on its own, the search of the whole computer, the
+          folder. It was the top half of the old page. */}
+      {showLocal && models !== null && (
+        <Disclosure title={t(lang, 'models.advanced')} open={advanced || !!q} onToggle={() => setAdvanced((v) => !v)}>
+          <Row
+            label={t(lang, 'settings.local.engine.label')}
+            desc={eng?.foreignPath
+              ? t(lang, 'settings.local.already', { path: eng.foreignPath })
+              : t(lang, eng?.installed ? 'settings.local.engine.installed' : 'settings.local.engine.missing')}
+            keywords="engine whisper.cpp masina mašina 引擎"
+          >
+            {eng?.state ? (
+              <button className="sv-btn danger" onClick={() => cancel(ENGINE_ID)}>
+                {t(lang, eng.updating ? 'settings.local.updating' : 'settings.local.cancel', { percent: eng.state.percent })}
+              </button>
+            ) : eng?.foreignPath ? (
+              <span className="sv-mp-state"><Check size={12} /> {t(lang, 'settings.local.found')}</span>
+            ) : eng?.installed ? (
+              <button
+                className="sv-btn danger"
+                // Removing it from under a Whisper model in use would leave the
+                // next sentence with nothing to run on.
+                disabled={isLocalModel(inUse) && locals.some((m) => `local-${m.id}` === inUse && m.engine !== 'sherpa')}
+                onClick={() => void window.spaleVoice.modelDelete(ENGINE_ID)}
+              >
+                <Trash2 size={12} /> {t(lang, 'settings.local.remove')}
+              </button>
+            ) : (
+              <button className="sv-btn" onClick={() => void window.spaleVoice.modelDownload(ENGINE_ID)}>
+                <Download size={12} /> {t(lang, 'settings.local.install')}
+              </button>
+            )}
+          </Row>
+
+          <Row
+            label={t(lang, 'settings.local.scan.label')}
+            desc={!scan || (!scan.running && !scan.at)
+              ? t(lang, 'settings.local.scan.never')
+              : scan.running
+                ? t(lang, 'settings.local.scan.running', { n: scan.folders.toLocaleString() })
+                : [
+                    t(lang, scan.partial ? 'settings.local.scan.last.partial' : 'settings.local.scan.last', {
+                      time: new Date(scan.at ?? 0).toLocaleString(),
+                      n: scan.folders.toLocaleString(),
+                    }),
+                    scan.engine ? t(lang, 'settings.local.scan.found.engine') : '',
+                    scan.models > 0 ? t(lang, 'settings.local.scan.found.models', { n: scan.models }) : '',
+                    !scan.engine && scan.models === 0 ? t(lang, 'settings.local.scan.nothing') : '',
+                    scan.others.length ? t(lang, 'settings.local.scan.others', { list: scan.others.join(', ') }) : '',
+                  ].filter(Boolean).join(' ')}
+            keywords="scan search disk drive whole computer skeniraj pretraži ceo računar 扫描 磁盘 搜索"
+          >
+            <button className="sv-btn" disabled={!!scan?.running} onClick={onScan}>
+              <Search size={12} /> {t(lang, scan?.running ? 'settings.local.scan.busy' : scan?.at ? 'settings.local.scan.again' : 'settings.local.scan.button')}
+            </button>
+          </Row>
+
+          <p className="sv-foothint">
+            <HardDrive size={11} /> {t(lang, 'settings.local.dir.before')}{' '}
+            <code>{sys?.modelsDir ?? t(lang, 'settings.local.dir.unknown')}</code>.
+          </p>
+          {sys && (
+            <p className="sv-foothint">
+              <Cpu size={11} />
+              {t(lang, sys.freeDiskGb !== undefined ? 'settings.local.machine.disk' : 'settings.local.machine', {
+                cores: sys.cpuCores, ram: sys.totalRamGb, free: sys.freeDiskGb ?? 0,
+              })}
+            </p>
+          )}
+        </Disclosure>
+      )}
+    </div>
+  );
+};

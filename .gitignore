@@ -1,0 +1,48 @@
+# ─── Secrets — NEVER commit ──────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ─── AI assistant instruction files ──────────────────────────────────────────
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+AGENTS.md
+.cursorrules
+
+# ─── Dependencies / build output ─────────────────────────────────────────────
+node_modules/
+dist/
+release/
+out/
+*.tsbuildinfo
+
+# ─── Logs / OS / editor cruft ────────────────────────────────────────────────
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# preview.mjs screenshots and its throwaway Chrome profile
+scripts/preview/
+
+# Keys and certificates must never be committed, under any name or in any folder.
+.keys/
+**/.keys/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- Tauri (src-tauri) ---------------------------------------------------
+# Rust build output: gigabytes, and `cargo build --release` regenerates it.
+src-tauri/target/
+# tauri-build regenerates these on every build.
+src-tauri/gen/
+# The renderer build, copied in by the build script. Generated, not authored.
+src-tauri/dist/
+
+# Isolated native release builds and private verification records.
+local-build/

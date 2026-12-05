@@ -1,0 +1,235 @@
+/* ─── First run ───────────────────────────────────────────────────────────────
+   Same chassis and the same rules as the rest: hairlines instead of cards, ink
+   for emphasis instead of colour, mono for machine chrome and sans for the
+   sentences. The one difference is that this screen is allowed to MOVE — but
+   only between steps, only once per press, and never on a loop. */
+
+.sv-ob {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--sv-chassis);
+  color: var(--sv-ink);
+  font-family: var(--sv-font-sans);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The window's own title bar. The system frame is off, so this strip is the
+   only thing that can move the window — hence the drag region. Anything
+   clickable inside it has to opt back out, or it swallows the click and drags
+   instead. */
+.sv-ob-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--sv-rule);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.sv-ob-mark { color: var(--sv-ink); flex: 0 0 auto }
+.sv-ob-word {
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  letter-spacing: .26em;
+  color: var(--sv-ink-dim);
+}
+/* Four ticks, filling left to right. A progress bar would imply a percentage
+   nobody is measuring; four marks say "four questions" exactly. */
+.sv-ob-progress { margin-left: auto; display: flex; gap: 5px }
+
+/* Back. Same 28px target as the X and the same resting colour, so the two read
+   as one pair of window controls — but it is an ordinary move, not a
+   destructive one, so it warms to plain ink on hover and never to red. Absent
+   on the first step: an arrow that leads nowhere teaches people not to press
+   arrows. */
+.sv-ob-back {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px; height: 28px;
+  margin: -6px 2px -6px -8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sv-ink-dim);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.sv-ob-back:hover { background: var(--sv-hover); color: var(--sv-ink) }
+.sv-ob-back:focus-visible { outline: 1px solid var(--sv-ink-dim); outline-offset: 1px }
+
+/* Our X. Quiet until you reach for it, then the one red thing in the app —
+   the same restraint the rest of the interface uses for destructive actions. */
+.sv-ob-x {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px; height: 28px;
+  margin: -6px -8px -6px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--sv-ink-dim);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.sv-ob-x:hover { background: var(--sv-over); color: #fff }
+.sv-ob-x:focus-visible { outline: 1px solid var(--sv-ink-dim); outline-offset: 1px }
+.sv-ob-tick {
+  width: 18px; height: 2px;
+  background: var(--sv-rule);
+  transition: background 220ms ease;
+}
+.sv-ob-tick.on { background: var(--sv-ink) }
+
+.sv-ob-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 40px 34px;
+  overflow-y: auto;
+}
+/* The step slides in from the side it came from, so going back reads as going
+   back. Finite, 260 ms, and never repeated. */
+@keyframes sv-ob-in-fwd  { from { opacity: 0; transform: translateX(18px) } to { opacity: 1; transform: none } }
+@keyframes sv-ob-in-back { from { opacity: 0; transform: translateX(-18px) } to { opacity: 1; transform: none } }
+.sv-ob-stage.fwd  { animation: sv-ob-in-fwd 260ms cubic-bezier(.2,.7,.3,1) both }
+.sv-ob-stage.back { animation: sv-ob-in-back 260ms cubic-bezier(.2,.7,.3,1) both }
+@media (prefers-reduced-motion: reduce) {
+  .sv-ob-stage.fwd, .sv-ob-stage.back { animation: none }
+}
+
+.sv-ob-step { width: 100%; max-width: 560px }
+.sv-ob-step.center { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 14px }
+.sv-ob-step h1 {
+  margin: 0 0 8px;
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -.02em;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.sv-ob-step.center h1 { justify-content: center }
+.sv-ob-sub { margin: 0 0 22px; font-size: 13.5px; line-height: 1.55; color: var(--sv-ink-dim) }
+.sv-ob-hint { margin: 14px 0 0; font-size: 12px; line-height: 1.5; color: var(--sv-ink-dim) }
+
+/* ── language ── */
+.sv-ob-langs { display: flex; flex-direction: column; gap: 8px }
+.sv-ob-lang {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px;
+  background: transparent;
+  border: 1px solid var(--sv-rule);
+  border-radius: 4px;
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+.sv-ob-lang:hover { border-color: var(--sv-ink-dim); transform: translateX(2px) }
+.sv-ob-lang.on { border-color: var(--sv-ink) }
+.sv-ob-lang-name { font-weight: 500 }
+
+/* ── key ── */
+.sv-ob-keyrow { display: flex; gap: 8px }
+.sv-ob-input {
+  flex: 1 1 auto; min-width: 0;
+  padding: 11px 13px;
+  background: transparent;
+  border: 1px solid var(--sv-rule);
+  border-radius: 4px;
+  color: var(--sv-ink);
+  font-family: var(--sv-font-mono);
+  font-size: 13px;
+  outline: none;
+}
+.sv-ob-input:focus { border-color: var(--sv-ink-dim) }
+
+/* ── model ── */
+.sv-ob-cards { display: flex; flex-direction: column; gap: 9px }
+.sv-ob-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 12px;
+  text-align: left;
+  padding: 13px 15px;
+  background: transparent;
+  border: 1px solid var(--sv-rule);
+  border-radius: 4px;
+  color: var(--sv-ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+.sv-ob-card:hover { border-color: var(--sv-ink-dim); transform: translateX(2px) }
+.sv-ob-card.on { border-color: var(--sv-ink) }
+.sv-ob-tag {
+  grid-column: 1 / -1;
+  font-family: var(--sv-font-mono);
+  font-size: 9.5px;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+  color: var(--sv-ink-dim);
+}
+.sv-ob-card-name { font-size: 15px; font-weight: 600; letter-spacing: -.01em }
+.sv-ob-card-price {
+  grid-column: 2; grid-row: 2;
+  font-family: var(--sv-font-mono);
+  font-size: 12px;
+  color: var(--sv-ink-dim);
+  white-space: nowrap;
+}
+.sv-ob-card-detail { grid-column: 1 / -1; font-size: 12.5px; line-height: 1.5; color: var(--sv-ink-dim) }
+/* Not red (that is reserved for faults) and not amber either (that is reserved
+   for live audio, and spending it here would make the one colour that means
+   "the mic is open" mean two things). Plain ink, which is the loudest thing
+   this palette has left. */
+.sv-ob-card-warn {
+  grid-column: 1 / -1;
+  margin-top: 3px;
+  font-family: var(--sv-font-mono);
+  font-size: 10px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--sv-ink);
+}
+
+/* ── buttons ── */
+.sv-ob-nav { display: flex; justify-content: space-between; margin-top: 20px }
+/* A nav row with only a forward action in it. Back moved to the title bar, so
+   the lone button belongs on the side it sends you. */
+.sv-ob-nav.end { justify-content: flex-end }
+.sv-ob-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 9px 15px;
+  border-radius: 4px;
+  border: 1px solid var(--sv-rule);
+  background: transparent;
+  color: var(--sv-ink);
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 140ms ease, opacity 140ms ease;
+}
+.sv-ob-btn:hover:not(:disabled) { border-color: var(--sv-ink-dim) }
+.sv-ob-btn:disabled { opacity: .4; cursor: default }
+.sv-ob-btn.ghost { border-color: transparent; color: var(--sv-ink-dim) }
+.sv-ob-btn.ghost:hover { color: var(--sv-ink) }
+/* Emphasis is inverted ink, the same as every other primary control. */
+.sv-ob-btn.solid { background: var(--sv-ink); color: var(--sv-chassis); border-color: var(--sv-ink) }
+.sv-ob-btn.big { padding: 12px 32px; font-size: 12px; margin-top: 6px }
+
+.sv-ob-bigmark { color: var(--sv-ink) }

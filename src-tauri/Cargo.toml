@@ -1,0 +1,102 @@
+[package]
+name = "spalevoice-shell"
+version = "1.15.11"
+edition = "2021"
+license = "MIT"
+
+# The dev binary is `spalevoice-shell.exe` on purpose: the probe harnesses kill
+# processes by image name, and a dev binary called SpaleVoice.exe would let those
+# commands reach an INSTALLED copy. Only the bundler renames it.
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# tray-icon: SpaleVoice lives in the tray; image-png because the tray mark is
+# rasterised from the same hand-authored path the renderer draws (tray.ts today).
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+# One SpaleVoice per machine. Electron used app.requestSingleInstanceLock(), and
+# a second launch opened Settings on the first instead of starting a second
+# recorder against the same microphone and the same hotkey.
+tauri-plugin-single-instance = "2"
+# The keyboard half of the hotkey system. The MOUSE half cannot come from here —
+# see hotkeys.rs, which polls GetAsyncKeyState the way mouse-hotkeys.ts does.
+tauri-plugin-global-shortcut = "2"
+
+serde = { version = "1", features = ["derive"] }
+# preserve_order, and it is not cosmetic: config.json is shared with the Electron
+# build, whose JSON.stringify writes keys in insertion order. Without this the
+# two builds rewrite each other's file on every launch — same data, different
+# order, an endless diff in a file somebody may be hand-editing.
+serde_json = { version = "1", features = ["preserve_order"] }
+
+# Every network call the main process makes: transcription (OpenAI, OpenRouter,
+# ElevenLabs) and the local model downloads. rustls so there is no OpenSSL to
+# ship.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+
+sha2 = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+
+# NFC, because the Electron injector normalised before pasting and counted what
+# it pasted. Skip it and a cancel counts differently from what went in — see the
+# timing block in inject.rs.
+unicode-normalization = "0.1"
+
+[target."cfg(windows)".dependencies]
+# The "your dictation is ready" toast. Silent on purpose — the renderer owns the
+# sounds, and a notification that chimes on top of the recording cue is two
+# noises for one event.
+tauri-winrt-notification = "0.7"
+windows = { version = "0.62", features = [
+    # Text injection: SendInput for the Ctrl+V paste, and GetAsyncKeyState for
+    # the mouse-button hotkeys.
+    "Win32_UI_Input_KeyboardAndMouse",
+    # The foreground-window tracker, the non-activating bubble's window styles,
+    # and the fullscreen check.
+    "Win32_UI_WindowsAndMessaging",
+    # AttachThreadInput + GetCurrentThreadId: SetForegroundWindow is refused to a
+    # process that does not own the foreground, which is exactly a tray app
+    # reacting to a hotkey. Attaching to the target's input queue is the way
+    # through, and it is what nut.js did underneath.
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    # The bubble is an undecorated capsule: DwmSetWindowAttribute is what takes
+    # Windows 11's accent-coloured window border off it.
+    "Win32_Graphics_Dwm",
+    # MARGINS, for DwmExtendFrameIntoClientArea.
+    "Win32_UI_Controls",
+    # The native bubble: GetDpiForWindow, GetModuleHandleW for its window class.
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+    # The clipboard, saved and restored around every paste.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    # The Run key for "start with Windows", and the hardware check for local
+    # models.
+    "Win32_System_Registry",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    # The log's timestamps are local, and the offset comes from here.
+    "Win32_System_Time",
+] }
+# The microphone. wry only ever grants CLIPBOARD_READ (webview2/mod.rs:500), so
+# the host adds its own PermissionRequested handler and answers MICROPHONE with
+# ALLOW — measured: getUserMedia succeeds in a window that is is_visible()==false,
+# enumerateDevices returns real labels, and a 16 kHz AudioContext is honoured.
+#
+# webview2-com is pinned to the `windows` line wry already builds against (0.61),
+# which is NOT the one the rest of this crate uses — so it is brought in under
+# its own name, exactly as the SpaleStudio port does.
+webview2-com = "0.38"
+windows061 = { package = "windows", version = "0.61", features = ["Win32_Foundation"] }
+
+# Keep symbols out of distributed native code; preserve unwind metadata.
+# 16 codegen units with thin LTO: one unit kept the shell on a single core.
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 16

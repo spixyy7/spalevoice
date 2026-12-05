@@ -1,0 +1,33 @@
+{
+  "name": "spalevoice",
+  "version": "1.15.11",
+  "description": "SpaleVoice: a global voice-dictation app for Windows. Press a hotkey, talk, and your words are typed into whatever field has focus, transcribed by a provider you choose with your own key or by a Whisper model on your own computer.",
+  "license": "MIT",
+  "author": {
+    "name": "spixyy7"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build:renderer && npm run build:shell",
+    "build:renderer": "vite build --config vite.renderer.config.ts",
+    "build:shell": "cd src-tauri && cargo tauri build -- --locked",
+    "start": "npm run build:renderer && cd src-tauri && cargo run --release",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test scripts/test-*.mjs",
+    "probe": "node scripts/probe-transcribe.mjs",
+    "bench:stt": "node scripts/bench-stt.mjs",
+    "gen:icon": "node scripts/generate-app-icon.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3"
+  },
+  "private": true
+}
