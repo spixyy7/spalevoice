@@ -251,6 +251,10 @@ export interface UserSettings {
   micId: string;
   recordingMode: RecordingMode;
   removeFillers: boolean;
+  /** Whether the built-in filler lists apply while removeFillers is on. */
+  fillerStock: boolean;
+  /** The person's own filler words, removed wherever they stand. */
+  fillerWords: string[];
   /** Keep the punctuation the model produced. Off strips it, for people who want
    *  bare words. (The model punctuates either way — this only decides whether we
    *  throw that away.) */

@@ -51,7 +51,7 @@ const MOCK = `
   const settings = {
     model: 'gpt-transcribe', serverUrl: '', serverModel: '', serverId: '', servers: [],
     language: 'sr-en', micId: '', recordingMode: 'toggle',
-    removeFillers: true, autoPunctuation: true, autoStopSeconds: 0,
+    removeFillers: true, fillerStock: true, fillerWords: ['basically', 'okay so', 'right'], autoPunctuation: true, autoStopSeconds: 0,
     customVocabulary: '', contextCarryover: true, noiseSuppression: 'off', micSensitivity: 'medium',
     cloudEnabled: true, cloudAlwaysOnTop: true, cloudAutoHide: false, cloudSize: 1,
     cloudPosition: 'custom', cloudDisplay: 'primary', cloudDisplayKey: '',

@@ -1214,6 +1214,76 @@ fn drop_ellipses(text: &str) -> (String, bool) {
 /// `undefined` to absorb, and an absent transcript reaches here as `""`, which
 /// takes the same path.
 pub fn process_transcript(text: &str, o: ProcessOpts) -> String {
+    process_transcript_with(text, o, true, &[])
+}
+
+/// The person's own filler words, ready to match: each a run of word keys.
+/// Split on commas and new lines; a phrase is up to four words.
+fn custom_phrases(words: &[String]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = words
+        .iter()
+        .flat_map(|w| w.split([',', '\n']))
+        .map(|p| tokenise(p).into_iter().map(|t| t.key).filter(|k| !k.is_empty()).collect::<Vec<_>>())
+        .filter(|p| !p.is_empty() && p.len() <= 4)
+        .collect();
+    // Longest first, so "you know" is found before a listed "you" would be.
+    out.sort_by(|a, b| b.len().cmp(&a.len()));
+    out.dedup();
+    out
+}
+
+/// Take out every one of the person's own filler words, wherever it stands.
+/// They chose these words, so no comma has to prove anything: what is on the
+/// list goes.
+fn strip_custom(toks: Vec<Tok>, phrases: &[Vec<String>]) -> (Vec<Tok>, bool) {
+    let mut kept: Vec<Tok> = Vec::with_capacity(toks.len());
+    let mut removed = false;
+    let mut capitalise_next = false;
+    let mut i = 0;
+    while i < toks.len() {
+        let hit = phrases.iter().find(|p| {
+            i + p.len() <= toks.len()
+                && p.iter().enumerate().all(|(k, key)| toks[i + k].key == *key)
+                // A phrase cannot straddle punctuation.
+                && (i..i + p.len() - 1).all(|k| toks[k].post.is_empty())
+        });
+        if let Some(p) = hit {
+            let first = &toks[i];
+            let last = &toks[i + p.len() - 1];
+            let at_start = kept.last().map_or(true, |t| t.post.chars().any(is_terminator));
+            if let Some(prev) = kept.last_mut() {
+                if prev.post.ends_with(',') && last.post.contains(',') {
+                    // ", um," — both commas were there for it.
+                    prev.post.pop();
+                } else if !prev.post.chars().any(is_terminator) {
+                    // A full stop it carried belongs to the sentence.
+                    prev.post.push_str(&last.post.replace(',', ""));
+                }
+            }
+            if at_start && first.word.chars().next().is_some_and(char::is_uppercase) {
+                capitalise_next = true;
+            }
+            i += p.len();
+            removed = true;
+            continue;
+        }
+        let mut t = toks[i].clone();
+        if capitalise_next && t.word == t.word.to_lowercase() {
+            let mut cs = t.word.chars();
+            if let Some(f) = cs.next() {
+                t.word = f.to_uppercase().collect::<String>() + cs.as_str();
+            }
+        }
+        capitalise_next = false;
+        kept.push(t);
+        i += 1;
+    }
+    (kept, removed)
+}
+
+/// `process_transcript`, with the person's choices about filler words: whether
+/// the built-in lists apply, and their own words, which always go.
+pub fn process_transcript_with(text: &str, o: ProcessOpts, stock: bool, custom: &[String]) -> String {
     let mut t = collapse_repeats(text);
     let mut edited = false;
 
@@ -1222,6 +1292,7 @@ pub fn process_transcript(text: &str, o: ProcessOpts) -> String {
     // 'zh' explicitly, and the auto-detect set too — somebody dictating Chinese
     // with the language left unset gets the same treatment.
     if o.remove_fillers
+        && stock
         && matches!(o.language, Some(Lang::Zh) | None)
         && t.chars().any(is_han)
     {
@@ -1232,7 +1303,20 @@ pub fn process_transcript(text: &str, o: ProcessOpts) -> String {
         }
     }
 
-    if o.remove_fillers && !js_trim(&t).is_empty() {
+    let phrases = if o.remove_fillers { custom_phrases(custom) } else { Vec::new() };
+    if !phrases.is_empty() && !js_trim(&t).is_empty() {
+        let (kept, removed) = strip_custom(tokenise(&t), &phrases);
+        if removed {
+            edited = true;
+            t = kept
+                .iter()
+                .map(|tok| format!("{}{}{}", tok.pre, tok.word, tok.post))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+
+    if o.remove_fillers && stock && !js_trim(&t).is_empty() {
         let (kept, removed) = strip_fillers(tokenise(&t), &rules_for(o.language));
         if removed {
             edited = true;
@@ -1250,7 +1334,7 @@ pub fn process_transcript(text: &str, o: ProcessOpts) -> String {
 
     // The trailing-off "..." is the written form of a hesitation, so it goes
     // with the rest of them.
-    if o.remove_fillers {
+    if o.remove_fillers && stock {
         let (cleaned, removed) = drop_ellipses(&t);
         if removed {
             edited = true;
@@ -1528,6 +1612,31 @@ mod tests {
             assert_eq!(p(kept, on("en")), kept);
         }
         assert_eq!(p("And like we went home.", off("en")), "And like we went home.");
+    }
+
+    fn own(text: &str, stock: bool, words: &[&str]) -> String {
+        let w: Vec<String> = words.iter().map(|s| s.to_string()).collect();
+        process_transcript_with(text, on("en"), stock, &w)
+    }
+
+    #[test]
+    fn the_persons_own_filler_words_go_wherever_they_stand() {
+        assert_eq!(own("We basically went home.", true, &["basically"]), "We went home.");
+        assert_eq!(own("So we went, right, and stayed.", true, &["right"]), "So we went and stayed.");
+        assert_eq!(own("Okay so we left.", true, &["okay so"]), "We left.");
+        assert_eq!(own("It works, ono, fine.", true, &["ono"]), "It works fine.");
+        assert_eq!(own("It works right", true, &["right"]), "It works");
+        // A comma-separated list in one entry, and case does not matter.
+        assert_eq!(own("Basically, Literally done.", true, &["basically, literally"]), "Done.");
+        // A word that only contains a listed one is left alone.
+        assert_eq!(own("Brighten it.", true, &["right"]), "Brighten it.");
+    }
+
+    #[test]
+    fn the_built_in_list_can_be_switched_off() {
+        assert_eq!(own("Uh, we went home.", false, &[]), "Uh, we went home.");
+        assert_eq!(own("Uh, we basically went home.", false, &["basically"]), "Uh, we went home.");
+        assert_eq!(own("Uh, we went home.", true, &[]), "We went home.");
     }
 
     #[test]

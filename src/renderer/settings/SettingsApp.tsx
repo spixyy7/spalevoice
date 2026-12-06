@@ -4,7 +4,7 @@ import {
   Home, Mic, Type, Boxes, Keyboard, CircleDot, History, Settings, Square, Play, KeyRound,
   type LucideIcon,
 } from 'lucide-react';
-import { Section, Row, SwitchRow, Segmented, Slider, SearchProvider } from './controls';
+import { Section, Row, Switch, SwitchRow, Segmented, Slider, SearchProvider } from './controls';
 import { playCue, setCueVolume, setCuePack } from '../audio/cues';
 import { SpaleLogo } from '../components/SpaleLogo';
 import { SpaleMark } from '../components/SpaleMark';
@@ -348,6 +348,8 @@ export const SettingsApp: React.FC = () => {
   const [usage, setUsage] = useState<UsageStats | null>(null);
   /** The history entry opened to its full text, if any. */
   const [openHist, setOpenHist] = useState<string | null>(null);
+  /** A filler word being typed, before Enter or a comma adds it. */
+  const [fillDraft, setFillDraft] = useState('');
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [version, setVersion] = useState('');
@@ -1107,6 +1109,64 @@ export const SettingsApp: React.FC = () => {
             checked={s.removeFillers}
             onChange={(v) => void patch({ removeFillers: v })}
           />
+          {s.removeFillers && !query.trim() && (() => {
+            const words = s.fillerWords ?? [];
+            const add = (raw: string) => {
+              const fresh = raw.split(/[,\n]/).map((w) => w.trim()).filter(Boolean)
+                .filter((w) => !words.some((x) => x.toLowerCase() === w.toLowerCase()));
+              setFillDraft('');
+              if (fresh.length) void patch({ fillerWords: [...words, ...fresh] });
+            };
+            return (
+              <div className="sv-fill">
+                <div className="sv-fill-line">
+                  <div className="sv-fill-text">
+                    <span className="sv-fill-label">{t(uiLang, 'settings.fillers.stock')}</span>
+                    <span className="sv-fill-sample">{t(uiLang, 'settings.fillers.stock.sample')}</span>
+                  </div>
+                  <Switch
+                    checked={s.fillerStock ?? true}
+                    onChange={(v) => void patch({ fillerStock: v })}
+                    aria-label={t(uiLang, 'settings.fillers.stock')}
+                  />
+                </div>
+                <div className="sv-fill-line top">
+                  <span className="sv-fill-label">{t(uiLang, 'settings.fillers.own')}</span>
+                  <div className="sv-tags" onClick={(e) => (e.currentTarget.querySelector('input') as HTMLInputElement | null)?.focus()}>
+                    {words.map((w) => (
+                      <span key={w} className="sv-tag">
+                        {w}
+                        <button
+                          type="button"
+                          aria-label={t(uiLang, 'settings.fillers.remove', { word: w })}
+                          title={t(uiLang, 'settings.fillers.remove', { word: w })}
+                          onClick={() => void patch({ fillerWords: words.filter((x) => x !== w) })}
+                        ><X size={11} /></button>
+                      </span>
+                    ))}
+                    <input
+                      className="sv-tag-input"
+                      value={fillDraft}
+                      spellCheck={false}
+                      placeholder={t(uiLang, 'settings.fillers.add')}
+                      aria-label={t(uiLang, 'settings.fillers.add')}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (/[,\n]/.test(v)) add(v); else setFillDraft(v);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); add(fillDraft); }
+                        else if (e.key === 'Backspace' && !fillDraft && words.length) {
+                          void patch({ fillerWords: words.slice(0, -1) });
+                        }
+                      }}
+                      onBlur={() => { if (fillDraft.trim()) add(fillDraft); }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
           <SwitchRow label={t(uiLang, 'settings.punctuation.label')} desc={t(uiLang, 'settings.punctuation.desc')} checked={s.autoPunctuation} onChange={(v) => void patch({ autoPunctuation: v })} />
           <SwitchRow label={t(uiLang, 'settings.enter.label')} desc={t(uiLang, 'settings.enter.desc')} checked={s.pressEnterAfter} onChange={(v) => void patch({ pressEnterAfter: v })} />
           <SwitchRow label={t(uiLang, 'settings.space.label')} desc={t(uiLang, 'settings.space.desc')} checked={s.addSpaceAfter} onChange={(v) => void patch({ addSpaceAfter: v })} />

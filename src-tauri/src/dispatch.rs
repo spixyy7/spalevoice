@@ -636,7 +636,13 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
     // The language actually SPOKEN, not the one saved in settings — they differ
     // the moment the tray language menu is used, and filler removal has to know
     // which of the two vocabularies it is reading.
-    let processed = crate::textproc::process_transcript(
+    let stock_fillers = settings.get("fillerStock").and_then(Value::as_bool).unwrap_or(true);
+    let own_fillers: Vec<String> = settings
+        .get("fillerWords")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let processed = crate::textproc::process_transcript_with(
         &text,
         crate::textproc::ProcessOpts {
             remove_fillers: settings
@@ -650,6 +656,8 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
             // The language actually SPOKEN, not the one saved in settings.
             language: crate::textproc::Lang::from_wire(&use_lang),
         },
+        stock_fillers,
+        &own_fillers,
     );
 
     crate::services::record_usage(

@@ -107,6 +107,9 @@ pub fn default_settings() -> Value {
         "micId": "",
         "recordingMode": "toggle",
         "removeFillers": false,
+        // The built-in filler lists, and the person's own words.
+        "fillerStock": true,
+        "fillerWords": [],
         "autoPunctuation": true,
         "autoStopSeconds": 0,
         // Accuracy

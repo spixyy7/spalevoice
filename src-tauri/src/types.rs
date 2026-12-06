@@ -582,6 +582,10 @@ pub struct UserSettings {
     pub mic_id: String,
     pub recording_mode: RecordingMode,
     pub remove_fillers: bool,
+    /// Whether the built-in filler lists apply when `remove_fillers` is on.
+    pub filler_stock: bool,
+    /// The person's own filler words, removed wherever they stand.
+    pub filler_words: Vec<String>,
     /// Keep the punctuation the model produced. Off strips it, for people who
     /// want bare words. (The model punctuates either way — this only decides
     /// whether we throw that away.)
@@ -737,6 +741,8 @@ impl Default for UserSettings {
             mic_id: String::new(),
             recording_mode: RecordingMode::Toggle,
             remove_fillers: false,
+            filler_stock: true,
+            filler_words: Vec::new(),
             auto_punctuation: true,
             auto_stop_seconds: 0,
             // Accuracy
@@ -850,6 +856,8 @@ impl<'de> Deserialize<'de> for UserSettings {
             };
         }
         take(&mut raw, "removeFillers", &mut s.remove_fillers);
+        take(&mut raw, "fillerStock", &mut s.filler_stock);
+        take(&mut raw, "fillerWords", &mut s.filler_words);
         take(&mut raw, "autoPunctuation", &mut s.auto_punctuation);
         take(&mut raw, "autoStopSeconds", &mut s.auto_stop_seconds);
 
@@ -1024,6 +1032,8 @@ mod tests {
       "micId": "mic-1",
       "recordingMode": "hold",
       "removeFillers": true,
+      "fillerStock": false,
+      "fillerWords": ["basically", "okay so"],
       "autoPunctuation": false,
       "autoStopSeconds": 5,
       "customVocabulary": "Spale, SpaleHub",
