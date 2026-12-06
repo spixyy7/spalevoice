@@ -116,6 +116,9 @@ enum Mode {
     Always,
     Delimited,
     Initial,
+    /// English "like": `Delimited`, or the words either side of it show it is
+    /// filler — see `like_is_filler`.
+    Like,
 }
 
 /// One rule's pattern, matched against the normalised key of one word — or of N
@@ -210,7 +213,7 @@ const UNIVERSAL: &[FillerRule] = &[
 const ENGLISH: &[FillerRule] = &[
     rule(Test::Runs(&[('u', 1), ('m', 1)]), Mode::Always),
     rule(Test::Runs(&[('e', 1), ('r', 1)]), Mode::Always),
-    rule(Test::Word("like"), Mode::Delimited),
+    rule(Test::Word("like"), Mode::Like),
     rule(Test::Word("actually"), Mode::Delimited),
     rule(Test::Word("basically"), Mode::Delimited),
     rule(Test::Word("literally"), Mode::Delimited),
@@ -579,6 +582,81 @@ fn drop_comma(s: &str) -> String {
     }
 }
 
+/// A word's key without its apostrophes, so "I'm", "Im" and "I’m" agree.
+fn bare_key(t: &Tok) -> String {
+    t.key.chars().filter(|c| !matches!(c, '\'' | '’')).collect()
+}
+
+/// Whether an English "like" with no comma against it is filler, read from the
+/// words either side. People say it without pausing, so a model writes no
+/// comma, and the comma rule alone left "and like we went" as it was.
+///
+/// It STAYS when the word in front makes it the verb ("I like", "they really
+/// like", "would like") or a comparison ("looks like", "something like",
+/// "just like"), and at the start of a sentence ("Like I said").
+/// It GOES after a linking word or a form of "be" ("and like", "it was like"),
+/// unless what follows is what it compares to ("it was like a dream"); before
+/// an intensifier or a number ("like really", "like five minutes"); before
+/// "you know" / "I mean"; and when it ends the sentence ("you know like.").
+fn like_is_filler(prev: Option<&Tok>, like: &Tok, rest: &[Tok]) -> bool {
+    const KEEP_AFTER: &[&str] = &[
+        // whoever does the liking
+        "i", "you", "we", "they", "he", "she", "it", "who", "that", "which", "people", "everyone",
+        "everybody", "someone", "somebody", "anyone", "anybody", "nobody", "guys", "kids",
+        // a verb in front of it
+        "to", "would", "id", "youd", "wed", "theyd", "hed", "shed", "could", "might", "will",
+        "may", "should", "must", "do", "does", "did", "dont", "doesnt", "didnt", "cant", "wont",
+        "not", "really", "also", "still", "always", "never", "kinda", "totally", "actually",
+        // a comparison
+        "look", "looks", "looked", "looking", "sound", "sounds", "sounded", "feel", "feels",
+        "felt", "seem", "seems", "seemed", "smell", "smells", "taste", "tastes", "act", "acts",
+        "acted", "something", "nothing", "anything", "everything", "more", "less", "much",
+        "exactly", "just", "kind", "sort", "things", "stuff", "one", "ones", "what",
+    ];
+    const FILLER_AFTER: &[&str] = &[
+        "was", "is", "were", "am", "are", "im", "youre", "theyre", "its", "thats", "hes",
+        "shes", "be", "been", "and", "but", "so", "or", "then", "when", "because", "cause",
+        "cuz", "if", "where", "um", "uh", "yeah", "oh", "okay", "ok", "well", "there", "here",
+    ];
+    const COMPARED_TO: &[&str] = &[
+        "a", "an", "the", "this", "that", "these", "those", "him", "her", "me", "us", "them",
+        "you", "it", "my", "your", "his", "our", "their", "someone", "somebody", "something",
+        "anything", "nothing", "everyone", "what", "how",
+    ];
+    const INTENSIFIER: &[&str] = &[
+        "really", "so", "very", "totally", "super", "literally", "actually", "kinda", "pretty",
+        "almost", "about", "around", "one", "two", "three", "four", "five", "six", "seven",
+        "eight", "nine", "ten", "twenty", "thirty", "fifty", "hundred", "thousand", "half",
+    ];
+
+    let Some(prev) = prev else { return false };
+    // A sentence that opens with it, or a word in front that ends in a mark:
+    // the comma rule has already had its say there.
+    if !prev.post.is_empty() || !like.pre.is_empty() {
+        return false;
+    }
+    let before = bare_key(prev);
+    if KEEP_AFTER.contains(&before.as_str()) {
+        return false;
+    }
+    let next = rest.first();
+    if next.is_none() || like.post.chars().any(is_terminator) {
+        return true;
+    }
+    let next = next.unwrap();
+    let after = bare_key(next);
+    if let Some(second) = rest.get(1) {
+        let pair = format!("{after} {}", bare_key(second));
+        if next.post.is_empty() && (pair == "you know" || pair == "i mean") {
+            return true;
+        }
+    }
+    if INTENSIFIER.contains(&after.as_str()) || after.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    FILLER_AFTER.contains(&before.as_str()) && !COMPARED_TO.contains(&after.as_str())
+}
+
 /// Remove hesitation fillers from an already-tokenised utterance.
 ///
 /// Walks left to right; at each position it tries the longest phrase first, so
@@ -647,6 +725,12 @@ fn strip_fillers(mut toks: Vec<Tok>, rules: &[FillerRule]) -> (Vec<Tok>, bool) {
 
             if matched.mode == Mode::Delimited
                 && !(bracketed || opens_with_comma || closes_with_comma)
+            {
+                continue;
+            }
+            if matched.mode == Mode::Like
+                && !(bracketed || opens_with_comma || closes_with_comma)
+                && !like_is_filler(prev.map(|p| &toks[p]), &toks[fi], &toks[fi + 1..])
             {
                 continue;
             }
@@ -1411,6 +1495,39 @@ mod tests {
         assert_eq!(p("so...yes", on("en")), "so yes");
         assert_eq!(p("Hmm... OK.", on("en")), "OK.");
         assert_eq!(p("我想……然后走了", on("zh")), "我想然后走了");
+    }
+
+    #[test]
+    fn like_said_without_a_pause_still_goes() {
+        assert_eq!(p("And like we went home.", on("en")), "And we went home.");
+        assert_eq!(p("It was like so big.", on("en")), "It was so big.");
+        assert_eq!(p("It takes like five minutes.", on("en")), "It takes five minutes.");
+        assert_eq!(p("I was like really tired.", on("en")), "I was really tired.");
+        assert_eq!(p("But when like you know like.", on("en")), "But when you know.");
+        assert_eq!(p("It's like so good.", on("en")), "It's so good.");
+        // Auto-detect reads it the same way.
+        assert_eq!(p("And like we went home.", on("sr-en")), "And we went home.");
+    }
+
+    #[test]
+    fn like_that_means_something_stays() {
+        for kept in [
+            "I like it.",
+            "He likes something.",
+            "They really like dogs.",
+            "I would like a coffee.",
+            "It looks like rain.",
+            "Something like that.",
+            "It was like a dream.",
+            "Like I said, it works.",
+            "Do whatever you like.",
+            "What does it look like?",
+            "People like him.",
+            "Just like you.",
+        ] {
+            assert_eq!(p(kept, on("en")), kept);
+        }
+        assert_eq!(p("And like we went home.", off("en")), "And like we went home.");
     }
 
     #[test]
