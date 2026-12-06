@@ -68,7 +68,7 @@ struct Model {
     auto_hide: bool,
     mode: Mode,
     voice: Voice,
-    levels: [f64; 7],
+    levels: [f64; BARS],
     hover: bool,
     pressed: bool,
     drag: Option<Drag>,
@@ -161,7 +161,7 @@ fn model() -> &'static Mutex<Model> {
             auto_hide: false,
             mode: Mode::Toggle,
             voice: Voice::Idle,
-            levels: [0.0; 7],
+            levels: [0.0; BARS],
             hover: false,
             pressed: false,
             drag: None,
@@ -219,8 +219,8 @@ pub fn metrics(cloud: f64) -> Metrics {
     let k = h / 40.0;
     Metrics { h, compact: h < 36.0, pad_idle: 7.0 * k, pad: 7.0 * k,
         gap: 8.0 * k, logo: 24.0 * k, letter: 18.0 * k,
-        bars_w: 64.0 * k, bars_h: 18.0 * k, bar_w: 4.0 * k,
-        bar_gap: 4.0 * k, btn: 26.0 * k, ctl_gap: 6.0 * k, icon: 14.0 * k }
+        bars_w: 64.0 * k, bars_h: 18.0 * k, bar_w: 3.0 * k,
+        bar_gap: 2.0 * k, btn: 26.0 * k, ctl_gap: 6.0 * k, icon: 14.0 * k }
 }
 
 /// What the pill is showing, and therefore how wide it is.
@@ -257,11 +257,26 @@ pub fn rest_window_size(cloud: f64) -> (f64, f64) {
     (pill_width(&m, Shape::Rest) + 2.0 * PAD, m.h + 2.0 * PAD)
 }
 
-/// Each bar represents an actual recent mic sample, with no decorative envelope.
+/// How many moments of sound the voice line shows, the oldest on the left.
+pub const BARS: usize = 13;
+
+/// How tall one bar of the voice line is, as a share of the line's height.
+///
+/// Each bar is an actual recent mic sample, with no decorative envelope.
 /// Square-root compression makes quiet speech visible without amplifying peaks.
-pub fn bar(level: f64, _i: usize, _compact: bool) -> (f64, f64) {
-    let amplitude = if level.is_finite() { level.clamp(0.0, 1.0).sqrt() } else { 0.0 };
-    (0.12 + 0.88 * amplitude, 0.5 + 0.5 * amplitude)
+/// Silence is zero: the dot a silent bar shrinks to is the drawing's business.
+pub fn bar(level: f64) -> f64 {
+    if level.is_finite() { level.clamp(0.0, 1.0).sqrt() } else { 0.0 }
+}
+
+/// A bar's width and the gap beside it, in whole device pixels, so every bar of
+/// the line has the same crisp edges at 125% and 150% as at 100%. The bar is
+/// rounded first and the gap takes what is left, never less than one pixel.
+pub fn bar_grid(avail: f32, bar: f32, gap: f32) -> (f32, f32) {
+    let n = BARS as f32;
+    let bw = (bar + 0.25).floor().max(1.0);
+    let room = ((avail - n * bw) / (n - 1.0)).floor();
+    (bw, gap.round().min(room).max(1.0))
 }
 
 // ─── A pixel buffer with signed-distance drawing ─────────────────────────────
@@ -276,12 +291,6 @@ pub struct Canvas {
 /// A straight colour, before premultiplication: r, g, b, a in 0..1.
 #[derive(Clone, Copy, Debug)]
 pub struct Rgba(pub f32, pub f32, pub f32, pub f32);
-
-impl Rgba {
-    fn with_alpha(self, a: f32) -> Rgba {
-        Rgba(self.0, self.1, self.2, self.3 * a)
-    }
-}
 
 fn cov(d: f32) -> f32 {
     (0.5 - d).clamp(0.0, 1.0)
@@ -355,8 +364,10 @@ impl Canvas {
     pub fn round_rect_border(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, c: Rgba) {
         self.paint(x, y, x + w, y + h, c, |px, py| {
             let d = sd_round_rect(px, py, x, y, w, h, r);
-            // Inside the outer edge (d <= 0) and within `width` of it.
-            (d + width).max(-d)
+            // Inside the outer edge (d <= 0) and within `width` of it. (This
+            // used to read `(d + width).max(-d)`, which is positive everywhere:
+            // the border was computed for every frame and never once drawn.)
+            d.max(-d - width)
         });
     }
 
@@ -521,14 +532,40 @@ fn mark() -> &'static (Vec<(f32, f32)>, f32, f32, f32, f32) {
 }
 
 // ─── The picture ─────────────────────────────────────────────────────────────
+//
+// THE PILL IS THE APP'S ICON, AFLOAT. Its body is the tile the settings window
+// shows beside its name (`.sv-brand-tile`): the same grey, the same hairline
+// and the same pale letter, in both themes, because it is the icon and the icon
+// does not change with the theme. What it grows into while it listens is made
+// of the interface's own parts and of nothing else:
+//
+//   • the level is the voice line (`.sv-vline`): bars about a centre line, a
+//     dot where there was no sound, and amber — `--sv-signal`, which in this
+//     product means live input and nothing but live input;
+//   • stop is the outlined key that the home page's button turns into while it
+//     listens ("the way out, so it steps back"), and cancel is a bare cross;
+//   • a fault is `--sv-over-ink`.
+//
+// Nothing here is green. Green is a healthy engine on the settings page; it has
+// never meant recording, and it does not mean "delivered" either.
 
-const BG: Rgba = Rgba(0.078, 0.149, 0.18, 1.0);
-const BG_HOVER: Rgba = Rgba(0.11, 0.22, 0.25, 1.0);
-const FG: Rgba = Rgba(0.90, 0.95, 0.96, 1.0);
-const FG_SOFT: Rgba = Rgba(0.61, 0.76, 0.79, 1.0);
-const ACCENT: Rgba = Rgba(0.65, 0.95, 0.81, 1.0);
-const OK: Rgba = ACCENT;
-const ERR: Rgba = Rgba(1.0, 0.67, 0.53, 1.0);
+const fn hex(rgb: u32) -> Rgba {
+    Rgba(((rgb >> 16) & 0xFF) as f32 / 255.0, ((rgb >> 8) & 0xFF) as f32 / 255.0, (rgb & 0xFF) as f32 / 255.0, 1.0)
+}
+
+/// `.sv-brand-tile`, and the same tile under `--sv-hover`.
+const TILE: Rgba = hex(0x2A2D33);
+const TILE_HOVER: Rgba = hex(0x36393E);
+const EDGE: Rgba = hex(0x3A3E46);
+const EDGE_HOVER: Rgba = hex(0x4A4F58);
+/// The tile's letter; `--sv-ink-dim` and `--sv-ink-faint` of the dark theme.
+const INK: Rgba = hex(0xF2F3F5);
+const INK_DIM: Rgba = hex(0xA2A6AE);
+const INK_FAINT: Rgba = hex(0x8B9098);
+/// `--sv-signal`: live input.
+const SIGNAL: Rgba = hex(0xFFB02E);
+/// `--sv-over-ink`: a fault.
+const OVER: Rgba = hex(0xFF8A7E);
 
 /// A frame: the pixels, and where the buttons landed.
 pub struct Frame {
@@ -547,7 +584,7 @@ pub struct Scene {
     pub dpi: f64,
     pub voice: Voice,
     pub mode: Mode,
-    pub levels: [f64; 7],
+    pub levels: [f64; BARS],
     pub hover: bool,
     pub pressed: bool,
     /// Seconds since the voice state changed.
@@ -596,14 +633,14 @@ pub fn draw(scene: &Scene) -> Frame {
         let (nw, nh) = (w * 0.95, h * 0.95);
         x = cx - nw / 2.0;
         y = cy - nh / 2.0;
-        let r = nh * 0.2;
-        c.round_rect(x, y, nw, nh, r, if scene.hover { BG_HOVER } else { BG });
-        c.round_rect_border(x, y, nw, nh, r, s, border_colour(scene));
+        let r = nh * CORNER;
+        c.round_rect(x, y, nw, nh, r, if scene.hover { TILE_HOVER } else { TILE });
+        c.round_rect_border(x, y, nw, nh, r, s, if scene.hover { EDGE_HOVER } else { EDGE });
         draw_contents(&mut c, &m, scene, shape, x, y, nw, nh, s, growing);
     } else {
-        let r = h * 0.2;
-        c.round_rect(x, y, w, h, r, if scene.hover { BG_HOVER } else { BG });
-        c.round_rect_border(x, y, w, h, r, s, border_colour(scene));
+        let r = h * CORNER;
+        c.round_rect(x, y, w, h, r, if scene.hover { TILE_HOVER } else { TILE });
+        c.round_rect_border(x, y, w, h, r, s, if scene.hover { EDGE_HOVER } else { EDGE });
         draw_contents(&mut c, &m, scene, shape, x, y, w, h, s, growing);
     }
     let (hit_cancel, hit_stop) = hits(&m, scene, shape, px(PAD), px(PAD), px(width), px(m.h), s);
@@ -611,10 +648,10 @@ pub fn draw(scene: &Scene) -> Frame {
     Frame { canvas: c, hit_cancel, hit_stop, animating }
 }
 
-fn border_colour(scene: &Scene) -> Rgba {
-    if scene.voice == Voice::Recording { ACCENT }
-    else { FG_SOFT.with_alpha(if scene.hover { 0.65 } else { 0.3 }) }
-}
+/// The tile's corner, as a share of its height: `border-radius: 22%`. The edge
+/// is one hairline in every state — the pill says it is listening with the
+/// voice line, not by changing its outline.
+const CORNER: f32 = 0.22;
 
 /// Where the controls sit for a given box — shared by drawing and hit-testing
 /// so the two can never disagree.
@@ -666,13 +703,12 @@ fn draw_contents(c: &mut Canvas, m: &Metrics, scene: &Scene, shape: Shape, x: f3
     // ── The anchor: the mark, or what is standing in for it ─────────────────
     let logo = l(m.logo);
     let (ax, ay) = (logo_x + logo / 2.0, mid);
-    let inactive = if scene.voice == Voice::Processing { 0.6 } else { 1.0 };
     match scene.voice {
         Voice::Processing => {
-            let r = l(if m.compact { 7.0 } else { 8.0 }) - s;
-            c.ring(ax, ay, r, 2.0 * s, None, FG.with_alpha(0.18));
-            let a0 = (scene.t * std::f64::consts::TAU) as f32 - std::f32::consts::FRAC_PI_2;
-            c.ring(ax, ay, r, 2.0 * s, Some((a0, a0 + std::f32::consts::FRAC_PI_2)), FG);
+            // `.sv-proc`: three quarters of a ring, one turn in 720 ms.
+            let r = l(if m.compact { 6.0 } else { 7.0 });
+            let a0 = (scene.t / 0.72 * std::f64::consts::TAU) as f32;
+            c.ring(ax, ay, r, 2.0 * s, Some((a0, a0 + 1.5 * std::f32::consts::PI)), INK);
         }
         Voice::Success => {
             let k = pop(scene.t);
@@ -681,8 +717,8 @@ fn draw_contents(c: &mut Canvas, m: &Metrics, scene: &Scene, shape: Shape, x: f3
             let p = |u: f32, v: f32| (ax - z / 2.0 + u / 24.0 * z, ay - z / 2.0 + v / 24.0 * z);
             let (a, b, d) = (p(4.0, 12.0), p(9.0, 17.0), p(20.0, 6.0));
             let wdt = 2.5 / 24.0 * z;
-            c.line(a.0, a.1, b.0, b.1, wdt, OK);
-            c.line(b.0, b.1, d.0, d.1, wdt, OK);
+            c.line(a.0, a.1, b.0, b.1, wdt, INK);
+            c.line(b.0, b.1, d.0, d.1, wdt, INK);
         }
         Voice::Error => {
             let k = pop(scene.t);
@@ -691,12 +727,12 @@ fn draw_contents(c: &mut Canvas, m: &Metrics, scene: &Scene, shape: Shape, x: f3
             // lucide triangle-alert, simplified: the triangle and the mark.
             let (t1, t2, t3) = (p(12.0, 3.0), p(22.0, 20.0), p(2.0, 20.0));
             let wdt = 2.25 / 24.0 * z;
-            c.line(t1.0, t1.1, t2.0, t2.1, wdt, ERR);
-            c.line(t2.0, t2.1, t3.0, t3.1, wdt, ERR);
-            c.line(t3.0, t3.1, t1.0, t1.1, wdt, ERR);
+            c.line(t1.0, t1.1, t2.0, t2.1, wdt, OVER);
+            c.line(t2.0, t2.1, t3.0, t3.1, wdt, OVER);
+            c.line(t3.0, t3.1, t1.0, t1.1, wdt, OVER);
             let (e1, e2, e3) = (p(12.0, 9.0), p(12.0, 13.0), p(12.0, 17.0));
-            c.line(e1.0, e1.1, e2.0, e2.1, wdt, ERR);
-            c.circle(e3.0, e3.1, wdt * 0.6, ERR);
+            c.line(e1.0, e1.1, e2.0, e2.1, wdt, OVER);
+            c.circle(e3.0, e3.1, wdt * 0.6, OVER);
         }
         _ => {
             let letter = l(m.letter);
@@ -705,21 +741,21 @@ fn draw_contents(c: &mut Canvas, m: &Metrics, scene: &Scene, shape: Shape, x: f3
             let mw = (x1 - x0) * scale;
             let ox = ax - mw / 2.0 - x0 * scale;
             let oy = ay - letter / 2.0 - y0 * scale;
-            let ink = ACCENT.with_alpha(inactive);
-            c.polygon(pts, ox, oy, scale, ink);
+            c.polygon(pts, ox, oy, scale, INK);
         }
     }
 
-    // A bottom-aligned history strip: left is older, right is the latest sample.
+    // ── The voice line: what was heard, the newest moment on the right ──────
+    // A bar is as tall as its moment was loud, about the centre line, and a
+    // moment of silence is a dot. It only ever exists while the pill listens,
+    // so it is always the signal colour.
     if let Some((_seam_x, bars_x, _)) = meter {
-        let bw = l(m.bar_w);
-        let gap = l(m.bar_gap);
-        let start = bars_x + (l(m.bars_w) - 7.0 * bw - 6.0 * gap) / 2.0;
-        let bottom = mid + l(m.bars_h) / 2.0;
+        let (bw, gap) = bar_grid(l(m.bars_w), l(m.bar_w), l(m.bar_gap));
+        let n = BARS as f32;
+        let start = (bars_x + (l(m.bars_w) - n * bw - (n - 1.0) * gap) / 2.0).round();
         for (i, level) in scene.levels.iter().enumerate() {
-            let (height, alpha) = bar(*level, i, m.compact);
-            let bh = l(m.bars_h) * height as f32;
-            c.round_rect(start + i as f32 * (bw + gap), bottom - bh, bw, bh, s, ACCENT.with_alpha(alpha as f32));
+            let bh = (l(m.bars_h) * bar(*level) as f32).max(bw);
+            c.round_rect(start + i as f32 * (bw + gap), mid - bh / 2.0, bw, bh, bw / 2.0, SIGNAL);
         }
         let _ = growing;
     }
@@ -728,19 +764,17 @@ fn draw_contents(c: &mut Canvas, m: &Metrics, scene: &Scene, shape: Shape, x: f3
     if let Some((cancel_x, stop_x)) = ctl {
         let b = l(m.btn);
         let ty = mid - b / 2.0;
-        c.round_rect(cancel_x, ty, b, b, 5.0 * s, BG_HOVER);
-        // Cancel remains separate from the recording stop control.
+        let stroke = 1.6 / 14.0 * l(m.icon);
+        // Cancel: a bare cross, the quieter of the two.
         let (cx, cy) = (cancel_x + b / 2.0, ty + b / 2.0);
-        let ic = l(m.icon);
-        let wdt = 2.5 / 24.0 * ic;
-        let r = ic * 0.25;
-        c.line(cx - r, cy - r, cx + r, cy + r, wdt, FG_SOFT);
-        c.line(cx + r, cy - r, cx - r, cy + r, wdt, FG_SOFT);
-        // A filled transport key, with a dark stop glyph.
+        let r = l(m.icon) * 0.27;
+        c.line(cx - r, cy - r, cx + r, cy + r, stroke, INK_DIM);
+        c.line(cx + r, cy - r, cx - r, cy + r, stroke, INK_DIM);
+        // Stop: `.sv-talk.stop`, an outline around the square.
         let (sx, sy) = (stop_x + b / 2.0, ty + b / 2.0);
-        c.round_rect(stop_x, ty, b, b, 5.0 * s, ACCENT);
-        let q = l(if m.compact { 8.0 } else { 9.0 });
-        c.round_rect(sx - q / 2.0, sy - q / 2.0, q, q, q * 0.2, BG);
+        c.round_rect_border(stop_x, ty, b, b, b * 0.22, s, INK_FAINT);
+        let q = l(if m.compact { 7.0 } else { 8.0 });
+        c.round_rect(sx - q / 2.0, sy - q / 2.0, q, q, q * 0.18, INK);
     }
 }
 
@@ -1246,7 +1280,7 @@ mod win {
                 return;
             }
             m.levels.rotate_left(1);
-            m.levels[6] = level.clamp(0.0, 1.0);
+            m.levels[BARS - 1] = level.clamp(0.0, 1.0);
         }
         post(WM_REFRESH);
     }
@@ -1279,7 +1313,7 @@ mod win {
                 m.voice = next;
                 m.since = Instant::now();
                 if next != Voice::Recording {
-                    m.levels = [0.0; 7];
+                    m.levels = [0.0; BARS];
                 }
             }
         }
@@ -1355,7 +1389,7 @@ mod tests {
 
 
     fn scene(voice: Voice, mode: Mode) -> Scene {
-        Scene { cloud: 1.0, dpi: 1.0, voice, mode, levels: [0.0; 7], hover: false, pressed: false, t: 5.0, width_from: 0.0 }
+        Scene { cloud: 1.0, dpi: 1.0, voice, mode, levels: [0.0; BARS], hover: false, pressed: false, t: 5.0, width_from: 0.0 }
     }
 
     #[test]
@@ -1374,17 +1408,15 @@ mod tests {
 
     #[test]
     fn level_meter_is_monotonic_and_rejects_nonfinite_samples() {
-        for compact in [true, false] {
-            let mut previous = 0.0;
-            for level in [0.0, 0.01, 0.1, 0.5, 1.0, 2.0] {
-                let (height, opacity) = bar(level, 0, compact);
-                assert!((0.0..=1.0).contains(&height) && height >= previous);
-                assert!((0.0..=1.0).contains(&opacity));
-                previous = height;
-            }
-            assert_eq!(bar(f64::NAN, 0, compact), bar(0.0, 0, compact));
-            assert_eq!(bar(-1.0, 0, compact), bar(0.0, 0, compact));
+        let mut previous = 0.0;
+        for level in [0.0, 0.01, 0.1, 0.5, 1.0, 2.0] {
+            let height = bar(level);
+            assert!((0.0..=1.0).contains(&height) && height >= previous);
+            previous = height;
         }
+        assert_eq!(bar(0.0), 0.0, "silence is flat");
+        assert_eq!(bar(f64::NAN), 0.0);
+        assert_eq!(bar(-1.0), 0.0);
     }
 
     fn release(mode: Mode, voice: Voice) -> Release {
@@ -1452,20 +1484,188 @@ mod tests {
         assert!(p[3] > 0.99, "inside the capsule must be opaque: {p:?}");
         assert!(p[0] < 0.2, "the panel has a dark background");
         assert_eq!((c.w, c.h), (44, 44));
+        // The hairline: the outermost pixel of the tile is the edge colour,
+        // lighter than the body. It was never drawn before.
+        let edge = c.px[(c.h / 2) * c.w + 2];
+        assert!(edge[0] > p[0] + 0.04, "the tile has its hairline edge: {edge:?} against {p:?}");
     }
 
     #[test]
     fn recording_dock_carries_distinct_transport_buttons() {
         let mut s = scene(Voice::Recording, Mode::Toggle);
-        s.levels = [0.8; 7];
+        s.levels = [0.8; BARS];
         let f = draw(&s);
         assert_eq!((f.canvas.w, f.canvas.h), (182, 44));
         assert!(f.hit_cancel.w > 0.0 && f.hit_stop.w > 0.0);
         assert!(f.hit_stop.x > f.hit_cancel.x);
-        // Sample the filled key away from the stop glyph.
-        let (sx, sy) = ((f.hit_stop.x + f.hit_stop.w / 2.0) as usize, (f.hit_stop.y + 2.0) as usize);
-        let p = f.canvas.px[sy * f.canvas.w + sx];
-        assert!(p[1] > 0.8 && p[2] > 0.7, "stop key should use the mint accent: {p:?}");
+        let at = |x: f32, y: f32| f.canvas.px[y as usize * f.canvas.w + x as usize];
+        let (sx, sy) = (f.hit_stop.x + f.hit_stop.w / 2.0, f.hit_stop.y + f.hit_stop.h / 2.0);
+        // Stop is an outline: a pale square, the tile around it, a hairline edge.
+        let glyph = at(sx, sy);
+        assert!(glyph[0] > 0.9 && glyph[1] > 0.9 && glyph[2] > 0.9, "the stop square is ink: {glyph:?}");
+        let inside = at(sx, f.hit_stop.y + 4.0);
+        assert!(inside[0] < 0.25, "the key is not filled: {inside:?}");
+        let edge = at(sx, f.hit_stop.y + 0.5);
+        assert!(edge[0] > 0.4 && edge[0] < 0.7, "the key has a hairline edge: {edge:?}");
+        // Cancel is a bare cross: ink in the middle, the tile in its corner.
+        let (kx, ky) = (f.hit_cancel.x + f.hit_cancel.w / 2.0, f.hit_cancel.y + f.hit_cancel.h / 2.0);
+        assert!(at(kx, ky)[0] > 0.5, "the cross goes through the middle of its key");
+        assert!(at(f.hit_cancel.x + 1.0, f.hit_cancel.y + 1.0)[0] < 0.25, "the cancel key has no plate");
+    }
+
+    /// Where the voice line's bars are, for a scene drawn at 100%.
+    fn line_columns(s: &Scene) -> (f32, f32, f32, f32) {
+        let m = metrics(s.cloud);
+        let shape = shape_for(s);
+        let w = pill_width(&m, shape) as f32;
+        let (_, meter, _) = layout(&m, shape, PAD as f32, PAD as f32, w, m.h as f32, 1.0);
+        let (_, bars_x, _) = meter.unwrap();
+        let (bw, gap) = bar_grid(m.bars_w as f32, m.bar_w as f32, m.bar_gap as f32);
+        let n = BARS as f32;
+        let start = (bars_x + (m.bars_w as f32 - n * bw - (n - 1.0) * gap) / 2.0).round();
+        (start, bw, gap, PAD as f32 + m.h as f32 / 2.0)
+    }
+
+    #[test]
+    fn the_voice_line_is_amber_and_stands_about_its_centre() {
+        let mut s = scene(Voice::Recording, Mode::Toggle);
+        s.levels = [1.0; BARS];
+        let f = draw(&s);
+        let (start, bw, gap, mid) = line_columns(&s);
+        let m = metrics(1.0);
+        let at = |x: f32, y: f32| f.canvas.px[y as usize * f.canvas.w + x as usize];
+        for i in [0, BARS / 2, BARS - 1] {
+            let x = start + i as f32 * (bw + gap) + bw / 2.0;
+            let p = at(x, mid);
+            assert!(p[0] > 0.95 && (p[1] - 0.69).abs() < 0.05 && p[2] < 0.25, "bar {i} is the signal colour: {p:?}");
+            // As far above the centre line as below it.
+            let reach = m.bars_h as f32 / 2.0 - 2.0;
+            assert!(at(x, mid - reach)[2] < 0.25 && at(x, mid + reach)[2] < 0.25, "bar {i} is centred");
+        }
+        // Between two bars there is tile, not bar.
+        let between = at(start + bw + gap / 2.0, mid);
+        assert!(between[0] < 0.25, "the bars are separate: {between:?}");
+    }
+
+    #[test]
+    fn a_silent_moment_is_a_dot_not_a_bar() {
+        let s = scene(Voice::Recording, Mode::Toggle);
+        let f = draw(&s);
+        let (start, bw, _, mid) = line_columns(&s);
+        let at = |x: f32, y: f32| f.canvas.px[y as usize * f.canvas.w + x as usize];
+        let x = start + bw / 2.0;
+        assert!(at(x, mid)[0] > 0.9, "the dot is there");
+        assert!(at(x, mid - bw - 1.0)[0] < 0.25 && at(x, mid + bw + 1.0)[0] < 0.25, "and it is only a dot");
+    }
+
+    #[test]
+    fn the_bars_are_whole_pixels_and_fit_at_every_scale() {
+        for cloud in [0.75, 1.0, 1.25, 1.5] {
+            for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 3.0] {
+                let m = metrics(cloud);
+                let avail = m.bars_w as f32 * dpi;
+                let (bw, gap) = bar_grid(avail, m.bar_w as f32 * dpi, m.bar_gap as f32 * dpi);
+                assert!(bw >= 1.0 && gap >= 1.0 && bw.fract() == 0.0 && gap.fract() == 0.0);
+                let total = BARS as f32 * bw + (BARS as f32 - 1.0) * gap;
+                assert!(total <= avail, "{total} px of bars in {avail} px at cloud {cloud}, dpi {dpi}");
+            }
+        }
+    }
+
+    /// The body is the settings window's brand tile, and no state of the pill
+    /// is green: that colour means a healthy engine, on another page.
+    #[test]
+    fn the_pill_is_the_brand_tile_and_nothing_on_it_is_green() {
+        let idle = draw(&scene(Voice::Idle, Mode::Toggle));
+        let p = idle.canvas.px[(idle.canvas.h / 2) * idle.canvas.w + 6];
+        let tile = [0x2A as f32 / 255.0, 0x2D as f32 / 255.0, 0x33 as f32 / 255.0];
+        for i in 0..3 {
+            assert!((p[i] - tile[i]).abs() < 0.01, "the body is #2A2D33: {p:?}");
+        }
+        for voice in [Voice::Idle, Voice::Recording, Voice::Processing, Voice::Success, Voice::Error] {
+            for mode in [Mode::Toggle, Mode::Hold] {
+                let mut s = scene(voice, mode);
+                s.levels = [0.6; BARS];
+                let f = draw(&s);
+                for p in &f.canvas.px {
+                    // Straight colour of a covered pixel (the buffer is premultiplied).
+                    if p[3] < 0.5 {
+                        continue;
+                    }
+                    let (r, g, b) = (p[0] / p[3], p[1] / p[3], p[2] / p[3]);
+                    assert!(!(g > r + 0.06 && g > b + 0.06), "a green pixel in {voice:?}/{mode:?}: {p:?}");
+                }
+            }
+        }
+    }
+
+    /// Writes every state of the pill to one picture, for looking at:
+    ///   cargo test --locked pill_gallery -- --ignored
+    /// The file is `target/pill-gallery.bmp`, or wherever SPALEVOICE_PILL_GALLERY points.
+    #[test]
+    #[ignore]
+    fn pill_gallery() {
+        let speech = [0.02, 0.10, 0.34, 0.62, 0.90, 0.55, 0.30, 0.48, 0.80, 0.42, 0.18, 0.06, 0.0];
+        let mut scenes: Vec<Scene> = Vec::new();
+        for dpi in [1.0, 1.5] {
+            let at = |voice, mode, t: f64| Scene { dpi, t, ..scene(voice, mode) };
+            scenes.push(at(Voice::Idle, Mode::Toggle, 5.0));
+            scenes.push(Scene { hover: true, ..at(Voice::Idle, Mode::Toggle, 5.0) });
+            scenes.push(Scene { levels: speech, ..at(Voice::Recording, Mode::Toggle, 5.0) });
+            scenes.push(at(Voice::Recording, Mode::Toggle, 5.0));
+            scenes.push(Scene { levels: speech, ..at(Voice::Recording, Mode::Hold, 5.0) });
+            scenes.push(at(Voice::Processing, Mode::Toggle, 0.2));
+            scenes.push(at(Voice::Success, Mode::Toggle, 5.0));
+            scenes.push(at(Voice::Error, Mode::Toggle, 5.0));
+        }
+        let frames: Vec<Frame> = scenes.iter().map(draw).collect();
+        // Two columns, a dark desktop and a light one; everything three times its size.
+        let (zoom, cell_w, cell_h, margin) = (3usize, 300usize, 76usize, 12usize);
+        let (w, h) = (2 * cell_w * zoom, frames.len() * cell_h * zoom);
+        let mut rgb = vec![0u8; w * h * 3];
+        for (row, f) in frames.iter().enumerate() {
+            for (col, back) in [[0x10u8, 0x12, 0x16], [0xF2, 0xF2, 0xEE]].iter().enumerate() {
+                for y in 0..cell_h * zoom {
+                    for x in 0..cell_w * zoom {
+                        let (sx, sy) = ((x / zoom) as isize - margin as isize, (y / zoom) as isize - margin as isize);
+                        let mut out = [back[0] as f32 / 255.0, back[1] as f32 / 255.0, back[2] as f32 / 255.0];
+                        if sx >= 0 && sy >= 0 && (sx as usize) < f.canvas.w && (sy as usize) < f.canvas.h {
+                            let p = f.canvas.px[sy as usize * f.canvas.w + sx as usize];
+                            for i in 0..3 {
+                                out[i] = p[i] + out[i] * (1.0 - p[3]);
+                            }
+                        }
+                        let o = ((row * cell_h * zoom + y) * w + col * cell_w * zoom + x) * 3;
+                        for i in 0..3 {
+                            rgb[o + i] = (out[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                        }
+                    }
+                }
+            }
+        }
+        // A 24-bit BMP: rows bottom-up, BGR, each padded to four bytes.
+        let stride = (w * 3 + 3) / 4 * 4;
+        let mut bmp = Vec::with_capacity(54 + stride * h);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&((54 + stride * h) as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0, 0, 0, 0]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(w as i32).to_le_bytes());
+        bmp.extend_from_slice(&(h as i32).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 24]);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let o = (y * w + x) * 3;
+                bmp.extend_from_slice(&[rgb[o + 2], rgb[o + 1], rgb[o]]);
+            }
+            bmp.extend(std::iter::repeat(0u8).take(stride - w * 3));
+        }
+        let path = std::env::var("SPALEVOICE_PILL_GALLERY").unwrap_or_else(|_| "target/pill-gallery.bmp".into());
+        std::fs::write(&path, bmp).expect("the gallery could be written");
+        println!("pill gallery: {path}");
     }
 
     #[test]
