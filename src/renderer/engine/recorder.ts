@@ -405,21 +405,28 @@ export class MicRecorder {
     // the hotkey and the app listening, and "it feels slow" is not something
     // anybody can act on. The host forwards [recorder] lines into its own log,
     // so the split shows up next to the press that caused it.
+    //
+    // The microphone and the audio context are opened AT THE SAME TIME. Neither
+    // needs the other until the graph is wired, and one after the other they
+    // cost their sum: measured 160 ms + 220 ms after a pause, every time,
+    // because the audio device has gone to sleep by then.
     const t0 = performance.now();
-    const stream = await navigator.mediaDevices.getUserMedia({ audio });
+    let ctxMs = 0;
+    const opening = openContext().then((c) => { ctxMs = performance.now() - t0; return c; });
+    // Whichever of the two fails or is no longer wanted, the other is let go.
+    const dropContext = () => { opening.then((c) => c.close(), () => { /* noop */ }).catch(() => { /* noop */ }); };
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio });
+    } catch (err) {
+      dropContext();
+      throw err;
+    }
     const tMic = performance.now();
-    if (this.stopped) { stream.getTracks().forEach((t) => t.stop()); return; }
+    if (this.stopped) { stream.getTracks().forEach((t) => t.stop()); dropContext(); return; }
     this.stream = stream;
 
-    // Ask for 16 kHz up front so Chromium's resampler (high quality) does the
-    // downconversion. Some drivers/platforms refuse — fall back to the native
-    // rate and resample ourselves at flush time.
-    try {
-      this.ctx = new AudioContext({ sampleRate: TARGET_RATE });
-    } catch {
-      this.ctx = new AudioContext();
-    }
-    if (this.ctx.state === 'suspended') { try { await this.ctx.resume(); } catch { /* noop */ } }
+    this.ctx = await opening;
     if (this.stopped) { this.teardown(); return; }
     this.sampleRate = this.ctx.sampleRate;
     if (this.sampleRate !== TARGET_RATE) {
@@ -441,8 +448,7 @@ export class MicRecorder {
     this.levelAt = 0;
     this.levelCount = 0;
 
-    const tCtx = performance.now();
-    console.log(`[recorder] open: mic ${Math.round(tMic - t0)}ms, context ${Math.round(tCtx - tMic)}ms, ${this.sampleRate}Hz`);
+    console.log(`[recorder] open: mic ${Math.round(tMic - t0)}ms, context ${Math.round(ctxMs)}ms, together ${Math.round(performance.now() - t0)}ms, ${this.sampleRate}Hz`);
 
     this.source = this.ctx.createMediaStreamSource(this.stream);
     // The high-pass runs in the graph, in native code, before anything else
@@ -506,8 +512,15 @@ export class MicRecorder {
     this.trackNoiseFloor(rms);
 
     // Warm-up: learn the room, emit a level, but never open a segment yet.
+    //
+    // The audio is KEPT, as pre-roll. It used to be thrown away, which made the
+    // first 450 ms after every start deaf: somebody who began to speak as soon
+    // as the pill said it was listening lost the front of their first word.
+    // Now that word opens a segment the moment the warm-up is over and takes
+    // what was heard before it along.
     if (this.warmupLeftMs > 0) {
       this.warmupLeftMs -= this.frameMs;
+      this.keepAsPreRoll(frame);
       this.opts.onMicLevel?.(0);
       return;
     }
@@ -540,12 +553,7 @@ export class MicRecorder {
     }
 
     if (!this.speaking) {
-      this.preRoll.push(copyFrame(frame));
-      this.preRollMs += this.frameMs;
-      while (this.preRollMs > PREROLL_MS && this.preRoll.length > 1) {
-        this.preRollMs -= this.frameMs;
-        this.preRoll.shift();
-      }
+      this.keepAsPreRoll(frame);
       if (isSpeech) {
         this.speaking = true;
         this.silenceMs = 0;
@@ -659,6 +667,17 @@ export class MicRecorder {
     if (ms > 0) { this.idleMs = 0; this.autoStopped = false; }
   }
 
+  /** The last PREROLL_MS of audio from before anybody spoke, so a segment
+   *  starts a little ahead of the frame that opened it. */
+  private keepAsPreRoll(frame: Float32Array): void {
+    this.preRoll.push(copyFrame(frame));
+    this.preRollMs += this.frameMs;
+    while (this.preRollMs > PREROLL_MS && this.preRoll.length > 1) {
+      this.preRollMs -= this.frameMs;
+      this.preRoll.shift();
+    }
+  }
+
   stop(): void {
     this.stopped = true;
     if (this.speaking) { try { this.flush(); } catch { /* noop */ } }
@@ -684,6 +703,22 @@ export class MicRecorder {
     this.segMs = 0;
     this.speaking = false;
   }
+}
+
+/** A running audio context at 16 kHz.
+ *
+ *  Asked for at 16 kHz up front so Chromium's resampler (high quality) does the
+ *  downconversion. Some drivers/platforms refuse — fall back to the native rate
+ *  and resample ourselves at flush time. */
+async function openContext(): Promise<AudioContext> {
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext({ sampleRate: TARGET_RATE });
+  } catch {
+    ctx = new AudioContext();
+  }
+  if (ctx.state === 'suspended') { try { await ctx.resume(); } catch { /* noop */ } }
+  return ctx;
 }
 
 /** The frame handed to onaudioprocess is reused by the audio thread, so

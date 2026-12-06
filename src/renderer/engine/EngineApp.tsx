@@ -346,6 +346,12 @@ export const EngineApp: React.FC = () => {
         return;
       }
       if (soundOnRecordRef.current) playCue('start');
+      // The pill answers the press, not the microphone. It used to wait until
+      // the device was open, 160 to 400 ms later, and that wait read as the app
+      // being slow to notice the key. The microphone opens in the meantime; if
+      // it cannot be opened the pill goes to the fault, as before.
+      session.ready = true;
+      pushState({ state: 'recording' });
       const rec = buildRecorder(session);
       session.recorder = rec;
       recorderRef.current = rec;

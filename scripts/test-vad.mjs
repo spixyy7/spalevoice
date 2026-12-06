@@ -124,6 +124,43 @@ test('somebody speaking produces exactly one segment', () => {
   assert.ok(seconds > 1.5 && seconds < 3.5, `segment was ${seconds.toFixed(2)}s`);
 });
 
+/** How many frames of a segment are speech rather than room. */
+function speechFrames(segment) {
+  const rms = [];
+  for (let at = 0; at + FRAME <= segment.length; at += FRAME) {
+    let sum = 0;
+    for (let i = at; i < at + FRAME; i++) sum += segment[i] * segment[i];
+    rms.push(Math.sqrt(sum / FRAME));
+  }
+  const loudest = Math.max(...rms);
+  return rms.filter((v) => v > loudest * 0.3).length;
+}
+
+// The pill says "listening" at the key press, so people start talking at once.
+// The warm-up used to throw its audio away, and with it the front of the first
+// word of every dictation.
+test('a sentence begun during the warm-up keeps its beginning', () => {
+  const { rec, segments } = makeRecorder();
+  feed(rec, () => room(0.003), 128);
+  const spoken = Math.round(1500 / FRAME_MS);
+  feed(rec, () => speech(0.09), 1500);       // starts 128 ms in; the warm-up is 450 ms
+  feed(rec, () => room(0.003), 1500);
+  rec.stop();
+  assert.equal(segments.length, 1);
+  const kept = speechFrames(segments[0]);
+  assert.ok(kept >= spoken - 1, `${kept} of ${spoken} frames of speech survived`);
+});
+
+// What the warm-up is for has not changed: nothing heard during it may open a
+// segment by itself — the start chime through a loudspeaker is the usual case.
+test('a sound that begins and ends inside the warm-up opens nothing', () => {
+  const { rec, segments } = makeRecorder();
+  feed(rec, () => speech(0.09), 320);
+  feed(rec, () => room(0.003), 3000);
+  rec.stop();
+  assert.equal(segments.length, 0);
+});
+
 test('two sentences with a pause between them are two segments', () => {
   const { rec, segments } = makeRecorder();
   feed(rec, () => room(0.003), 800);
