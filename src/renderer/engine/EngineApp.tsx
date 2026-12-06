@@ -273,7 +273,11 @@ export const EngineApp: React.FC = () => {
     try {
       await rec.start();
       if (!ownsRecorder(session, rec)) { try { rec.stop(); } catch { /* noop */ } return; }
-      if (!session.ready) { session.ready = true; pushState({ state: 'recording' }); }
+      if (!session.ready) {
+        session.ready = true;
+        if (initial && soundOnRecordRef.current) playCue('start');
+        pushState({ state: 'recording' });
+      }
     } catch (err: any) {
       try { rec.stop(); } catch { /* noop */ }
       // An old device request may reject after a restart or after a new session.
@@ -345,13 +349,10 @@ export const EngineApp: React.FC = () => {
         window.spaleVoice?.openSettings?.();
         return;
       }
-      if (soundOnRecordRef.current) playCue('start');
-      // The pill answers the press, not the microphone. It used to wait until
-      // the device was open, 160 to 400 ms later, and that wait read as the app
-      // being slow to notice the key. The microphone opens in the meantime; if
-      // it cannot be opened the pill goes to the fault, as before.
-      session.ready = true;
-      pushState({ state: 'recording' });
+      // The pill and the start sound wait for the microphone. In 1.15.14 they
+      // answered the press, but Windows takes 0.5 to 1.7 s to wake the device
+      // after a pause (measured), and everything said in that gap under an
+      // open pill was lost. Now the pill opening means it is listening.
       const rec = buildRecorder(session);
       session.recorder = rec;
       recorderRef.current = rec;
