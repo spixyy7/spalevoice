@@ -1063,6 +1063,62 @@ fn repair_punctuation(text: &str, edited: bool) -> String {
     js_trim(&t)
 }
 
+/// Take out every ellipsis — "...", a longer run of dots, or "…" / "……" —
+/// the mark a model writes where the speaker paused. Two dots are left alone
+/// and so is one, so "3.5" and "v1.2" never change.
+///
+/// Where the sentence carries on ("I was... going") the mark simply goes.
+/// Where it ended there — the end of the utterance, or a capital letter next —
+/// it becomes the full stop it stood for ("Wait... So" → "Wait. So"), "。"
+/// after Chinese. Directly before another terminator ("really...?") that
+/// terminator is enough.
+fn drop_ellipses(text: &str) -> (String, bool) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut removed = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let mut j = i;
+        let mut dots = 0;
+        let mut has_glyph = false;
+        while j < chars.len() && matches!(chars[j], '.' | '…') {
+            if chars[j] == '…' { has_glyph = true; } else { dots += 1; }
+            j += 1;
+        }
+        if j == i {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if !has_glyph && dots < 3 {
+            out.extend(&chars[i..j]);
+            i = j;
+            continue;
+        }
+        removed = true;
+        let next = chars[j..].iter().find(|c| !is_js_space(**c));
+        let ends_sentence = match next {
+            None => true,
+            Some(c) if matches!(c, '!' | '?' | '！' | '？' | '。') => false,
+            Some(c) => c.is_uppercase(),
+        };
+        if ends_sentence {
+            let prev = out.chars().rev().find(|c| !is_js_space(*c));
+            out.push(if prev.is_some_and(is_han) { '。' } else { '.' });
+        } else if next.is_some_and(|c| !c.is_whitespace())
+            && chars.get(j).is_some_and(|c| !is_js_space(*c))
+            && out.chars().last().is_some_and(|c| !is_js_space(c))
+            && !chars[j].is_ascii_punctuation()
+            && !is_han(chars[j])
+        {
+            // "word...word" with no space either side: keep them two words.
+            out.push(' ');
+        }
+        i = j;
+    }
+    (out, removed)
+}
+
 // ─── The whole of it ─────────────────────────────────────────────────────────
 
 /// Apply the enabled cleanups to one utterance. Returns trimmed text (may be
@@ -1105,6 +1161,16 @@ pub fn process_transcript(text: &str, o: ProcessOpts) -> String {
             // the very stutter the collapser exists to cap, and it has already
             // run.
             t = collapse_repeats(&t);
+        }
+    }
+
+    // The trailing-off "..." is the written form of a hesitation, so it goes
+    // with the rest of them.
+    if o.remove_fillers {
+        let (cleaned, removed) = drop_ellipses(&t);
+        if removed {
+            edited = true;
+            t = cleaned;
         }
     }
 
@@ -1332,6 +1398,30 @@ mod tests {
     #[test]
     fn mhm_means_yes_and_survives() {
         assert_eq!(p("Mhm, slažem se.", on("sr")), "Mhm, slažem se.");
+    }
+
+    #[test]
+    fn an_ellipsis_goes_with_the_fillers() {
+        assert_eq!(p("I was... going home.", on("en")), "I was going home.");
+        assert_eq!(p("I was thinking...", on("en")), "I was thinking.");
+        assert_eq!(p("Wait... So then we left.", on("en")), "Wait. So then we left.");
+        assert_eq!(p("Ja sam… mislio da…", on("sr")), "Ja sam mislio da.");
+        assert_eq!(p("Really...?", on("en")), "Really?");
+        assert_eq!(p("...and then we left.", on("en")), "and then we left.");
+        assert_eq!(p("so...yes", on("en")), "so yes");
+        assert_eq!(p("Hmm... OK.", on("en")), "OK.");
+        assert_eq!(p("我想……然后走了", on("zh")), "我想然后走了");
+    }
+
+    #[test]
+    fn dots_that_are_not_an_ellipsis_stay() {
+        assert_eq!(p("Version 1.2 costs 3.5 dollars.", on("en")), "Version 1.2 costs 3.5 dollars.");
+        assert_eq!(p("Wait.. what", on("en")), "Wait.. what");
+    }
+
+    #[test]
+    fn an_ellipsis_stays_when_fillers_are_kept() {
+        assert_eq!(p("I was... going home.", off("en")), "I was... going home.");
     }
 
     #[test]
