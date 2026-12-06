@@ -390,6 +390,7 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
+    Call SvCloseBeforeUninstall
     HideWindow
     ClearErrors
 
@@ -703,13 +704,22 @@ SectionEnd
 ;
 ; FindProcess pushes 0 when the process IS running; KillProcess pushes 0 or 2
 ; on success. Both are nsis_tauri_utils conventions, kept as they are.
+;
+; The language strings carry the product name as a placeholder in double
+; braces, but this file is a template too: the placeholder written here
+; literally is filled in with the name before NSIS ever runs, StrReplace then
+; looks for the name instead, and the prompt shows the raw placeholder. Built
+; in two pieces at run time, it reaches StrReplace as itself.
+Var SvPlaceholder
 !macro SvCloseRunningApp executableName productName
   !define SvUID ${__LINE__}
-  nsis_tauri_utils::StrReplace "$(appRunning)" "{{product_name}}" "${productName}"
+  StrCpy $SvPlaceholder "{"
+  StrCpy $SvPlaceholder "$SvPlaceholder{product_name}}"
+  nsis_tauri_utils::StrReplace "$(appRunning)" "$SvPlaceholder" "${productName}"
   Pop $R1
-  nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "{{product_name}}" "${productName}"
+  nsis_tauri_utils::StrReplace "$(appRunningOkKill)" "$SvPlaceholder" "${productName}"
   Pop $R2
-  nsis_tauri_utils::StrReplace "$(failedToKillApp)" "{{product_name}}" "${productName}"
+  nsis_tauri_utils::StrReplace "$(failedToKillApp)" "$SvPlaceholder" "${productName}"
   Pop $R3
 
   nsis_tauri_utils::FindProcessCurrentUser "${executableName}"
@@ -755,6 +765,15 @@ SectionEnd
   sv_done_${SvUID}:
   !undef SvUID
 !macroend
+
+; The reinstall page runs the INSTALLED version's uninstaller, and up to 1.15.12
+; that uninstaller never found a running SpaleVoice (see Section Uninstall): it
+; left SpaleVoice.exe open, could not delete it, and the page said "Unable to
+; uninstall!". Closing it here first, the way Section Install does, makes the
+; old uninstaller work too.
+Function SvCloseBeforeUninstall
+  !insertmacro SvCloseRunningApp "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+FunctionEnd
 
 Section Install
   SetOutPath $INSTDIR
@@ -946,8 +965,13 @@ Function .onInstSuccess
   ; setup file it is running belongs to that tool's own download cache — deleting
   ; it out from under the thing managing it is how you get an install that
   ; reports failure after it has already succeeded.
+  ;
+  ; HIDDEN. Exec gives cmd.exe a console window of its own, and up to 1.15.12
+  ; that window sat on the screen next to the app that just started, for as
+  ; long as the finish page stayed open — a stray terminal, to anybody looking.
+  ; ExecShell with SW_HIDE starts it the same way, detached, with nothing shown.
   ${IfNot} ${Silent}
-    Exec 'cmd.exe /c for /l %i in (1,1,30) do (ping -n 2 127.0.0.1 >nul & del /f /q "$EXEPATH" && exit)'
+    ExecShell "open" "$SYSDIR\cmd.exe" '/c for /l %i in (1,1,30) do (ping -n 2 127.0.0.1 >nul & del /f /q "$EXEPATH" && exit)' SW_HIDE
   ${EndIf}
 FunctionEnd
 
@@ -977,7 +1001,10 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ; A FULL PATH. tauri's CheckIfAppIsRunning asks Restart Manager who holds
+  ; this file; given a bare "SpaleVoice.exe" it found nobody, so a running
+  ; SpaleVoice kept its exe open and the uninstall left it behind.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
