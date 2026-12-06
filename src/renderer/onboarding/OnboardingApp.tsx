@@ -183,9 +183,9 @@ export const OnboardingApp: React.FC = () => {
   const finish = useCallback(async () => {
     setBusy(true);
     try { await window.spaleVoice.patchSettings({ onboarded: true }); } catch { /* noop */ }
-    // Main closes the window when it sees the flag flip; closing here too keeps
-    // it instant rather than waiting on a round trip.
-    try { window.close(); } catch { /* noop */ }
+    // Main closes it, as the X does. `window.close()` in this webview only
+    // empties the page and leaves the window standing, blank.
+    window.spaleVoice.closeWindow();
   }, []);
 
   const index = ORDER.indexOf(step);
