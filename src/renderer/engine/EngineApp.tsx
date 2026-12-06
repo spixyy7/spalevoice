@@ -465,6 +465,8 @@ function waitWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
  *  into the box the settings window put there for it — is not an error message,
  *  it is an accusation about the wrong thing. */
 function missingKeyMessage(missing: Exclude<MissingKey, null>): string {
+  // A server of one's own is missing an address, not a key.
+  if (missing === 'server') return 'Your server has no address yet — opening Settings.';
   return missing === 'elevenlabs'
     ? 'Scribe needs an ElevenLabs key — opening Settings.'
     : 'No OpenAI API key — opening Settings.';

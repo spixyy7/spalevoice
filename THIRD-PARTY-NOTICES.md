@@ -26,9 +26,9 @@ Typefaces are the operating system's own (`system-ui`, Segoe UI, and the
 platform monospace). No font files are bundled or redistributed.
 
 Transcription is performed by whichever third-party service the user selects and
-supplies a key for — OpenAI, OpenRouter or ElevenLabs. Those services are used
-under the user's own account and their own terms; they are not redistributed
-with, or part of, this software.
+supplies a key for — OpenAI or ElevenLabs — or by a server the user runs and
+enters the address of. Those services are used under the user's own account and
+their own terms; they are not redistributed with, or part of, this software.
 
 ### Local models, downloaded on request
 

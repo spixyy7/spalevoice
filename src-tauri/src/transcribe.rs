@@ -6,12 +6,13 @@
 //! and returns the text. The key never leaves this process, it is never logged,
 //! and it is never interpolated into anything that goes back across the bridge.
 //!
-//! Three providers are supported:
-//!   • OpenAI (default)  — multipart form-data upload of the WAV file.
-//!   • OpenRouter        — JSON body with base64 `input_audio` (set
-//!     OPENAI_BASE_URL=https://openrouter.ai/api/v1 and use your OpenRouter key;
-//!     model slug is namespaced, e.g. openai/gpt-transcribe).
-//!   • ElevenLabs Scribe — its own vendor, its own key, chosen by the MODEL.
+//! Three destinations are supported, and the selected MODEL picks between them:
+//!   • OpenAI (default)  — multipart form-data upload of the WAV file, to
+//!     api.openai.com or to whatever OPENAI_BASE_URL in .env names.
+//!   • Your own server   — the same upload, to the address typed in Settings →
+//!     Models (model `own-server`). Anything that implements OpenAI's
+//!     `POST /v1/audio/transcriptions` will do; its key is optional.
+//!   • ElevenLabs Scribe — its own vendor, its own key.
 //!
 //! Language: 'sr-en' (auto) omits the `language` hint and lets the model detect,
 //! which is the only mode that can come back in a language you did not name —
@@ -34,8 +35,8 @@
 //!   • retries on transient failures, so a hiccup never silently eats a phrase.
 //!
 //! COST IS NEVER ESTIMATED. Only a figure the provider itself reported is passed
-//! upward. OpenRouter returns `{seconds, cost}`; OpenAI direct returns neither,
-//! and in that case the usage counters get nothing rather than a guess.
+//! upward: a reply may carry `usage: {seconds, cost}`, and when it carries
+//! neither the usage counters get nothing rather than a guess.
 //!
 //! The multipart body is assembled by hand rather than through a form-encoding
 //! crate: three field names and one file part is less code than a dependency,
@@ -51,10 +52,9 @@ use serde_json::Value;
 
 // ─── What a call comes back as ───────────────────────────────────────────────
 
-/// What the provider says this call cost, when it reports it. OpenRouter always
-/// does; OpenAI direct does not. Both fields are `None` rather than zero when
-/// the provider stayed silent — zero would read as "this was free", which is a
-/// claim nobody made.
+/// What the provider says this call cost, when it reports it. Both fields are
+/// `None` rather than zero when the provider stayed silent — zero would read as
+/// "this was free", which is a claim nobody made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,39 +258,14 @@ fn lang_hint(lang: &str) -> Option<&'static str> {
     }
 }
 
-// ─── Model slugs ─────────────────────────────────────────────────────────────
-// Settings stores a BARE model name; each provider needs its own spelling.
-// OpenRouter namespaces by vendor, so a blanket `openai/` prefix would break the
-// non-OpenAI models — hence an explicit map with the prefix only as a fallback.
-const OPENROUTER_SLUGS: [(&str, &str); 8] = [
-    ("gpt-transcribe", "openai/gpt-transcribe"),
-    ("gpt-4o-transcribe", "openai/gpt-4o-transcribe"),
-    ("gpt-4o-mini-transcribe", "openai/gpt-4o-mini-transcribe"),
-    ("whisper-1", "openai/whisper-1"),
-    ("whisper-large-v3", "openai/whisper-large-v3"),
-    ("whisper-large-v3-turbo", "openai/whisper-large-v3-turbo"),
-    ("chirp-3", "google/chirp-3"),
-    ("voxtral-mini-transcribe", "mistralai/voxtral-mini-transcribe"),
-];
+// ─── Model names ─────────────────────────────────────────────────────────────
 
-fn resolve_model(bare: &str, is_openrouter: bool) -> String {
-    let m = bare.trim();
-    if is_openrouter {
-        if m.contains('/') {
-            return m.to_string(); // already namespaced
-        }
-        // The map, else assume OpenAI.
-        return OPENROUTER_SLUGS
-            .iter()
-            .find(|(k, _)| *k == m)
-            .map(|(_, v)| (*v).to_string())
-            .unwrap_or_else(|| format!("openai/{m}"));
-    }
-    // OpenAI direct only understands its own bare names.
-    match m.strip_prefix("openai/") {
-        Some(rest) => rest.to_string(),
-        None => m.to_string(),
-    }
+/// The name OpenAI is asked for. Settings stores the bare name; an older build
+/// wrote some with a vendor prefix (`openai/gpt-transcribe`), and OpenAI only
+/// understands its own bare names.
+fn bare_model(name: &str) -> String {
+    let m = name.trim();
+    m.strip_prefix("openai/").unwrap_or(m).to_string()
 }
 
 /// Model names that mean "send this to ElevenLabs". Written with either
@@ -560,6 +535,10 @@ pub fn cyr_to_lat(s: &str) -> String {
 // retried — they will never succeed.
 const RETRY_DELAYS_MS: [u64; 2] = [400, 1200];
 const REQUEST_TIMEOUT_MS: u64 = 60_000;
+/// How long the person's own server is given to accept the connection. A
+/// machine on the same network answers in milliseconds; one that has not
+/// answered in ten seconds is not going to.
+const SERVER_CONNECT_TIMEOUT_MS: u64 = 10_000;
 
 fn is_retryable(status: u16) -> bool {
     status == 408 || status == 409 || status == 429 || status >= 500
@@ -628,14 +607,20 @@ fn observed_status(observed: &[ApiObservation], scope: &str) -> ApiStatus {
 }
 
 pub fn api_status() -> ApiStatus {
-    let selected = model_from_settings(settings_json().as_ref());
+    let settings = settings_json();
+    let selected = model_from_settings(settings.as_ref());
     if selected.starts_with("local-") { return ApiStatus::Unknown; }
+    if crate::config::is_server_model(&selected) {
+        let Some(server) = own_server(settings.as_ref()) else { return ApiStatus::Unknown; };
+        let scope = server_scope(&server, server_key().as_deref());
+        return observed_status(&lock(api_observations()), &scope);
+    }
     let eleven = eleven_model_id(&selected);
     let Some(key) = (if eleven.is_some() { eleven_key() } else { api_key() }) else {
         return ApiStatus::Unknown;
     };
-    let (base, router) = resolve_endpoint(eleven.is_some(), &key, &configured_base_url());
-    let model = eleven.clone().unwrap_or_else(|| resolve_model(&selected, router));
+    let base = openai_base(&configured_base_url());
+    let model = eleven.clone().unwrap_or_else(|| bare_model(&selected));
     let scope = api_scope(&key, if eleven.is_some() { ELEVEN_URL } else { &base }, &model);
     observed_status(&lock(api_observations()), &scope)
 }
@@ -675,9 +660,25 @@ fn api_error_message(reply: &Reply, provider: &str, key: &str) -> String {
         ApiStatus::RateLimited => "Too many requests. Wait briefly and try again.",
         ApiStatus::AccessDenied => "Access denied. Check the key's permissions and model access.",
         ApiStatus::ServiceError => "Service temporarily unavailable. Try again later.",
-        _ => return format!("{provider} {}: {}", reply.status, safe_err(reply).replace(key, "[redacted]")),
+        _ => return format!("{provider} {}: {}", reply.status, redact(&safe_err(reply), &[key])),
     };
     format!("{provider}: {advice}")
+}
+
+/// `text` with every one of `secrets` taken out of it.
+///
+/// AN EMPTY SECRET IS SKIPPED, AND IT HAS TO BE. `str::replace("", x)` does not
+/// leave the text alone: it puts `x` between every two characters, so a server
+/// with no key would have had each of its error messages turned into
+/// "[redacted]N[redacted]o[redacted]t…".
+fn redact(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_string();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[redacted]");
+        }
+    }
+    out
 }
 
 // ─── Where the key and the endpoint come from ────────────────────────────────
@@ -704,6 +705,14 @@ const MODEL_GENERATION: i64 = 2;
 /// Defaults a previous version shipped. Anyone still on one of these was never
 /// making a choice, just inheriting it — so they get carried to the new one.
 const SUPERSEDED_DEFAULTS: [&str; 2] = ["gpt-4o-transcribe", "openai/gpt-4o-transcribe"];
+/// Two models an earlier version listed that OpenAI has never offered — see
+/// `RETIRED_MODELS` in config.rs, which this repeats for the same reason the
+/// three constants above are repeated.
+const RETIRED_MODELS: [&str; 2] = ["chirp-3", "whisper-large-v3"];
+/// What the person's own server is asked for when they named no model. The
+/// name every server of this kind accepts, because it is the one OpenAI's own
+/// examples use.
+const SERVER_DEFAULT_MODEL: &str = "whisper-1";
 
 /// A poisoned lock means some earlier caller panicked while holding it, which
 /// is not a reason to panic the dictation path too. The data behind it is a
@@ -838,11 +847,18 @@ fn api_key() -> Option<String> {
     env_value("OPENAI_API_KEY").and_then(usable_key)
 }
 
-/// ElevenLabs is not reachable through OpenRouter — it is its own vendor with
-/// its own key. Kept in the same .env store so there is still exactly one place
-/// a secret lives, and still never crossing the bridge.
+/// ElevenLabs is its own vendor with its own key. Kept in the same .env store
+/// so there is still exactly one place a secret lives, and still never crossing
+/// the bridge.
 fn eleven_key() -> Option<String> {
     env_value("ELEVENLABS_API_KEY")
+}
+
+/// The key for the person's own server, when it asks for one. `None` is an
+/// ordinary state here, not a missing key: the request simply goes out without
+/// an `Authorization` header.
+fn server_key() -> Option<String> {
+    env_value("SPALEVOICE_SERVER_KEY")
 }
 
 fn configured_base_url() -> String {
@@ -872,8 +888,12 @@ fn model_from_settings(settings: Option<&Value>) -> String {
         .to_string();
     let generation =
         settings.and_then(|s| s.get("modelGeneration")).and_then(|g| g.as_i64()).unwrap_or(1);
-    let model = if generation < MODEL_GENERATION
-        && (stored.is_empty() || SUPERSEDED_DEFAULTS.contains(&stored.as_str()))
+    let model = if (generation < MODEL_GENERATION
+        && (stored.is_empty() || SUPERSEDED_DEFAULTS.contains(&stored.as_str())))
+        // Nothing answers to these names any more. The settings loader moves
+        // such an install to the default and writes that down; this is the same
+        // answer for a file it has not rewritten yet.
+        || RETIRED_MODELS.contains(&stored.trim())
     {
         DEFAULT_MODEL.to_string()
     } else {
@@ -887,42 +907,108 @@ fn model_from_settings(settings: Option<&Value>) -> String {
 
 // ─── The endpoint ────────────────────────────────────────────────────────────
 
-/// Which base URL this call goes to, and whether that is OpenRouter.
-///
-/// A `sk-or-` key is unambiguously an OpenRouter key, so the OpenRouter endpoint
-/// is FORCED even when OPENAI_BASE_URL wasn't picked up from .env (dev / path
-/// quirks) — otherwise we would POST an OpenRouter key to api.openai.com and get
-/// a 401. The key prefix is the source of truth.
-fn resolve_endpoint(eleven: bool, key: &str, raw_base: &str) -> (String, bool) {
-    fn looks_openrouter(s: &str) -> bool {
-        s.to_lowercase().contains("openrouter.ai")
-    }
-    let raw = raw_base.trim_end_matches('/');
-    let base = if !eleven && key.starts_with("sk-or-") && !looks_openrouter(raw) {
-        "https://openrouter.ai/api/v1".to_string()
-    } else {
-        raw.to_string()
+/// The base URL an OpenAI model's request goes under: `OPENAI_BASE_URL` from
+/// .env as it was written, less any trailing slash. The key has no say in it —
+/// whatever the key looks like, it is sent to this address and nowhere else.
+fn openai_base(raw_base: &str) -> String {
+    raw_base.trim_end_matches('/').to_string()
+}
+
+// ─── The person's own server ─────────────────────────────────────────────────
+
+/// Where the person's own server is and what it is asked for, as Settings
+/// holds them.
+struct OwnServer {
+    /// The request goes to `<base>/audio/transcriptions`.
+    base: String,
+    model: String,
+}
+
+/// `None` while there is no address — which is the one thing a server of one's
+/// own cannot do without.
+fn own_server(settings: Option<&Value>) -> Option<OwnServer> {
+    let text = |key: &str| {
+        settings.and_then(|s| s.get(key)).and_then(Value::as_str).unwrap_or("").trim().to_string()
     };
-    // OpenRouter exposes the SAME path (/audio/transcriptions) but expects a
-    // JSON body with base64 `input_audio`, not OpenAI's multipart upload.
-    let is_openrouter = !eleven && looks_openrouter(base.as_str());
-    (base, is_openrouter)
+    let base = crate::config::server_base(&text("serverUrl"));
+    if base.is_empty() {
+        return None;
+    }
+    let model = text("serverModel");
+    Some(OwnServer {
+        base,
+        model: if model.is_empty() { SERVER_DEFAULT_MODEL.to_string() } else { model },
+    })
+}
+
+/// The status scope of the person's own server. The word in front of the
+/// address keeps it apart from every OpenAI scope even when the two are
+/// pointed at the same address with the same key and the same model name, so
+/// what OpenAI said about its key is never shown as the server's state, nor the
+/// other way round.
+fn server_scope(server: &OwnServer, key: Option<&str>) -> String {
+    api_scope(key.unwrap_or(""), &format!("server {}", server.base), &server.model)
+}
+
+/// A reply that is not a success: the status, and what the server said about
+/// it. No advice is attached — the advice written for the vendors is about
+/// billing and key pages, and a server of one's own has neither.
+fn server_error_message(reply: &Reply, secrets: &[&str]) -> String {
+    format!("Your server answered {}: {}", reply.status, redact(&server_detail(reply), secrets))
+}
+
+/// What the server said. `error.message` is OpenAI's shape; `detail` and
+/// `message` are what the servers that imitate it tend to send instead.
+fn server_detail(reply: &Reply) -> String {
+    let body: Option<Value> = reply.body.as_deref().and_then(|b| serde_json::from_str(b).ok());
+    let said = body.as_ref().and_then(|v| {
+        v.get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .or_else(|| v.get("detail").and_then(Value::as_str))
+            .or_else(|| v.get("message").and_then(Value::as_str))
+    });
+    match said {
+        Some(text) if !text.trim().is_empty() => clip(text.trim(), 200),
+        _ => safe_err(reply),
+    }
+}
+
+/// No reply at all: the server is off, the address is wrong, or the network
+/// between here and there is not there. The host is named, because "it did not
+/// answer" is only useful next to WHAT did not answer.
+fn server_unreachable_message(e: &ureq::Error, host: &str, secrets: &[&str]) -> String {
+    use std::io::ErrorKind;
+    let why = match e {
+        ureq::Error::Timeout(_) => "timed out".to_string(),
+        ureq::Error::HostNotFound => "host not found".to_string(),
+        ureq::Error::BadUri(_) => "the address is not valid".to_string(),
+        ureq::Error::Io(io) => match io.kind() {
+            ErrorKind::ConnectionRefused => "connection refused".to_string(),
+            ErrorKind::TimedOut => "timed out".to_string(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => {
+                "connection closed".to_string()
+            }
+            _ => io.to_string(),
+        },
+        other => other.to_string(),
+    };
+    format!("Your server at {host} did not answer: {}.", redact(&why, secrets))
 }
 
 // ─── The call ────────────────────────────────────────────────────────────────
 
 
-/// Read-only account metadata. These fixed GET endpoints never run a model or
-/// upload audio. Do not fall back to a completion/transcription to test a key.
+/// Read-only account metadata. This fixed GET endpoint never runs a model or
+/// uploads audio. Do not fall back to a completion/transcription to test a key.
 fn key_check_url(base: &str) -> Option<&'static str> {
     match base.trim_end_matches('/') {
-        "https://openrouter.ai/api/v1" => Some("https://openrouter.ai/api/v1/key"),
         "https://api.openai.com/v1" => Some("https://api.openai.com/v1/models"),
         _ => None, // Unknown compatible services have no verified free probe.
     }
 }
 
-fn key_check_status(reply: &Reply, router: bool) -> ApiStatus {
+fn key_check_status(reply: &Reply) -> ApiStatus {
     if !(200..300).contains(&reply.status) {
         // Restricted keys can lack metadata permissions and still transcribe.
         return match reply.status {
@@ -932,17 +1018,7 @@ fn key_check_status(reply: &Reply, router: bool) -> ApiStatus {
     }
     let body: Value = reply.body.as_deref().and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or(Value::Null);
-    let Some(data) = body.get("data") else { return ApiStatus::CheckUnavailable; };
-    if router {
-        if !data.is_object() { return ApiStatus::CheckUnavailable; }
-        if data.get("is_management_key").and_then(Value::as_bool) == Some(true)
-            || data.get("is_provisioning_key").and_then(Value::as_bool) == Some(true) {
-            return ApiStatus::AccessDenied;
-        }
-        if data.get("limit_remaining").and_then(Value::as_f64).is_some_and(|n| n <= 0.0) {
-            return ApiStatus::QuotaExceeded;
-        }
-    } else if !data.is_array() {
+    if !body.get("data").is_some_and(Value::is_array) {
         return ApiStatus::CheckUnavailable;
     }
     // Authentication is confirmed. This is NOT proof of account credit or of
@@ -971,11 +1047,19 @@ pub fn refresh_api_status(app: tauri::AppHandle) {
     use std::time::Instant;
     static CHECKS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     let selected = model_from_settings(settings_json().as_ref());
-    if selected.starts_with("local-") || eleven_model_id(&selected).is_some() { return; }
+    // Only OpenAI has a free, read-only way to ask about a key. The person's
+    // own server is never probed: nothing is known about it but the one
+    // request it was set up to answer.
+    if selected.starts_with("local-")
+        || eleven_model_id(&selected).is_some()
+        || crate::config::is_server_model(&selected)
+    {
+        return;
+    }
     let Some(key) = api_key() else { return; };
-    let (base, router) = resolve_endpoint(false, &key, &configured_base_url());
+    let base = openai_base(&configured_base_url());
     let Some(url) = key_check_url(&base) else { return; };
-    let model = resolve_model(&selected, router);
+    let model = bare_model(&selected);
     let scope = api_scope(&key, &base, &model);
     {
         let mut checks = lock(CHECKS.get_or_init(|| Mutex::new(HashMap::new())));
@@ -991,7 +1075,7 @@ pub fn refresh_api_status(app: tauri::AppHandle) {
             .build();
         let client = ureq::Agent::new_with_config(config);
         let checked = match client.get(url).header("Authorization", format!("Bearer {key}")) .call() {
-            Ok(response) => key_check_status(&reply_of(response), router),
+            Ok(response) => key_check_status(&reply_of(response)),
             Err(_) => ApiStatus::NetworkError,
         };
         let previous = observed_status(&lock(api_observations()), &scope);
@@ -1030,10 +1114,6 @@ pub fn decode_wav_base64(wav_base64: &str) -> Result<Vec<u8>, &'static str> {
         .map_err(|_| "bad audio payload")
 }
 
-fn encode_wav_base64(wav: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(wav)
-}
-
 /// Transcribe one WAV utterance.
 ///
 /// Returns text on success and `{text:'', error}` on failure — never an `Err`,
@@ -1054,13 +1134,27 @@ pub fn transcribe(wav: &[u8], lang: &str) -> TranscribeOutcome {
 
 /// [`transcribe`], with the biasing sample supplied by the caller.
 pub fn transcribe_with(wav: &[u8], lang: &str, opts: &Options) -> TranscribeOutcome {
-    // ElevenLabs is chosen by the model, not by the base URL, and needs its own
-    // key — so the provider has to be resolved before the key is even read.
+    // The destination is chosen by the model — ElevenLabs for Scribe, the
+    // person's own server for `own-server`, OpenAI for everything else — and
+    // each has its own key, so it has to be resolved before a key is even read.
     //
     // A `local-` model never reaches here at all: it is answered on the machine,
     // and the dictation handler branches away before this function is called.
     let settings = settings_json();
     let selected_model = model_from_settings(settings.as_ref());
+    let hint = lang_hint(lang);
+    let prompt = build_prompt(opts);
+
+    if crate::config::is_server_model(&selected_model) {
+        return transcribe_on_server(
+            own_server(settings.as_ref()),
+            server_key(),
+            wav,
+            hint,
+            prompt.as_deref(),
+        );
+    }
+
     let eleven = eleven_model_id(&selected_model);
     let key = if eleven.is_some() { eleven_key() } else { api_key() };
 
@@ -1069,21 +1163,12 @@ pub fn transcribe_with(wav: &[u8], lang: &str, opts: &Options) -> TranscribeOutc
     }
     let key = key.unwrap_or_default();
 
-    let (base_url, is_openrouter) =
-        resolve_endpoint(eleven.is_some(), &key, &configured_base_url());
+    let base_url = openai_base(&configured_base_url());
     let model = match &eleven {
         Some(id) => id.clone(),
-        None => resolve_model(&selected_model, is_openrouter),
+        None => bare_model(&selected_model),
     };
-    let hint = lang_hint(lang);
-    let prompt = build_prompt(opts);
-    let provider_name = if eleven.is_some() {
-        "ElevenLabs"
-    } else if is_openrouter {
-        "OpenRouter"
-    } else {
-        "OpenAI"
-    };
+    let provider_name = if eleven.is_some() { "ElevenLabs" } else { "OpenAI" };
     // The endpoint, the model and whether a prompt rode along — and nothing
     // else. The key is not a parameter of this line and must never become one.
     crate::logline(&format!(
@@ -1092,63 +1177,136 @@ pub fn transcribe_with(wav: &[u8], lang: &str, opts: &Options) -> TranscribeOutc
         if prompt.is_some() { " +prompt" } else { "" }
     ));
 
-    // Built once, because OpenRouter wants the audio back in base64 and there is
-    // no reason to re-encode it on every retry.
-    //
-    // The TypeScript forwarded the renderer's own base64 string, which it still
-    // had; this function takes bytes, so the string is rebuilt from them. Same
-    // audio, canonical padding — the renderer's encoder produces the canonical
-    // form too, so the two builds put identical bytes on the wire.
-    let wav_base64 = if is_openrouter { encode_wav_base64(wav) } else { String::new() };
     let url = format!("{base_url}/audio/transcriptions");
-
     let scope = api_scope(&key, if eleven.is_some() { ELEVEN_URL } else { &base_url }, &model);
+    send_with_retries(
+        &scope,
+        || match &eleven {
+            Some(id) => post_elevenlabs(&key, id, wav, hint, &opts.vocabulary),
+            None => post_openai(&url, Some(&key), &model, wav, hint, prompt.as_deref(), None),
+        },
+        |reply| api_error_message(reply, provider_name, &key),
+        |e| match e {
+            // Our own timeout, or a network-level failure.
+            ureq::Error::Timeout(_) => "transcription timed out".to_string(),
+            other => {
+                let m = other.to_string();
+                if m.is_empty() { "transcription failed".to_string() } else { m }
+            }
+        },
+        |_| true,
+    )
+}
+
+/// One utterance to the person's own server.
+///
+/// The request is OpenAI's, field for field, because that is the API these
+/// servers implement. What differs is everything around it: the address comes
+/// from Settings rather than from .env, the key is optional, the status is kept
+/// apart from OpenAI's, and a failure is described as what it is — a server
+/// that said no, or a server that said nothing.
+fn transcribe_on_server(
+    server: Option<OwnServer>,
+    key: Option<String>,
+    wav: &[u8],
+    hint: Option<&str>,
+    prompt: Option<&str>,
+) -> TranscribeOutcome {
+    let Some(server) = server else {
+        return TranscribeOutcome::failed(
+            "Your server has no address yet — enter it in Settings → Models.",
+        );
+    };
+    if wav.is_empty() {
+        return TranscribeOutcome::failed("empty audio");
+    }
+    let key = key.filter(|k| !k.is_empty());
+    let shown = crate::config::without_userinfo(&server.base);
+    let host = crate::config::server_host(&server.base);
+    // Whatever was typed in front of an `@` in the address is a credential as
+    // much as the key is, and neither may come back out in a message.
+    let userinfo = crate::config::userinfo(&server.base);
+    let password = userinfo.split_once(':').map_or("", |(_, p)| p);
+    let secrets = [key.as_deref().unwrap_or(""), userinfo, password];
+
+    // The address WITHOUT its credentials, the model, and whether a key and a
+    // prompt rode along. Never the key, and never the `user:password@`.
+    crate::logline(&format!(
+        "[transcribe] provider=server base={shown} model={}{}{}",
+        server.model,
+        if key.is_some() { " +key" } else { "" },
+        if prompt.is_some() { " +prompt" } else { "" }
+    ));
+
+    let url = format!("{}/audio/transcriptions", server.base);
+    let scope = server_scope(&server, key.as_deref());
+    let connect = Some(Duration::from_millis(SERVER_CONNECT_TIMEOUT_MS));
+    send_with_retries(
+        &scope,
+        || post_openai(&url, key.as_deref(), &server.model, wav, hint, prompt, connect),
+        |reply| server_error_message(reply, &secrets),
+        |e| server_unreachable_message(e, &host, &secrets),
+        server_worth_retrying,
+    )
+}
+
+/// Whether asking the person's own server again could get a different answer.
+///
+/// A vendor's failure is usually the network between here and there, and a
+/// second try a moment later often gets through. One's own server fails for
+/// plainer reasons: nothing is listening at that address, or the machine is
+/// off, or it is still busy with the request it was just sent. None of those
+/// is different a second later — and a request sent again to a server that is
+/// only slow puts a second copy of the same work in front of it.
+fn server_worth_retrying(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::BadUri(_) => false,
+        ureq::Error::Io(io) => io.kind() != std::io::ErrorKind::ConnectionRefused,
+        _ => true,
+    }
+}
+
+/// Send, try again where trying again can help, and write down what came back.
+///
+/// `refused` words a reply that is not a success; `unreachable` words the
+/// absence of any reply; `worth_retrying` decides whether an absence is tried
+/// again at all. They are passed in because the vendors and the person's own
+/// server fail in different words — the loop itself is the same for all three.
+fn send_with_retries(
+    scope: &str,
+    send: impl Fn() -> Result<Reply, ureq::Error>,
+    refused: impl Fn(&Reply) -> String,
+    unreachable: impl Fn(&ureq::Error) -> String,
+    worth_retrying: impl Fn(&ureq::Error) -> bool,
+) -> TranscribeOutcome {
     let mut attempt = 0usize;
     loop {
-        let sent = if let Some(id) = &eleven {
-            post_elevenlabs(&key, id, wav, hint, &opts.vocabulary)
-        } else if is_openrouter {
-            post_openrouter(&url, &key, &model, &wav_base64, hint, prompt.as_deref())
-        } else {
-            post_openai(&url, &key, &model, wav, hint, prompt.as_deref())
-        };
-
-        match sent {
+        match send() {
             Ok(reply) if !(200..300).contains(&reply.status) => {
-                let status = status_from_reply(&reply);
-                let last_error = api_error_message(&reply, provider_name, &key);
                 if retry_reply(&reply) && attempt < RETRY_DELAYS_MS.len() {
                     std::thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
                     attempt += 1;
                     continue;
                 }
-                record_api_status(&scope, status);
-                return TranscribeOutcome::failed(last_error);
+                record_api_status(scope, status_from_reply(&reply));
+                return TranscribeOutcome::failed(refused(&reply));
             }
             Ok(reply) => {
                 // A malformed success body is not evidence of a working API.
                 let valid = reply.body.as_deref().and_then(|b| serde_json::from_str::<Value>(b).ok())
                     .is_some_and(|v| v.get("text").and_then(Value::as_str).is_some());
-                record_api_status(&scope, if valid { ApiStatus::Working } else { ApiStatus::ServiceError });
+                record_api_status(scope, if valid { ApiStatus::Working } else { ApiStatus::ServiceError });
                 return if valid { read_reply(reply.body.as_deref()) }
                     else { TranscribeOutcome::failed("The transcription service returned an invalid response.") };
             }
             Err(e) => {
-                // Our own timeout, or a network-level failure.
-                let last_error = match e {
-                    ureq::Error::Timeout(_) => "transcription timed out".to_string(),
-                    other => {
-                        let m = other.to_string();
-                        if m.is_empty() { "transcription failed".to_string() } else { m }
-                    }
-                };
-                if attempt < RETRY_DELAYS_MS.len() {
+                if worth_retrying(&e) && attempt < RETRY_DELAYS_MS.len() {
                     std::thread::sleep(Duration::from_millis(RETRY_DELAYS_MS[attempt]));
                     attempt += 1;
                     continue;
                 }
-                record_api_status(&scope, ApiStatus::NetworkError);
-                return TranscribeOutcome::failed(last_error);
+                record_api_status(scope, ApiStatus::NetworkError);
+                return TranscribeOutcome::failed(unreachable(&e));
             }
         }
     }
@@ -1178,8 +1336,8 @@ fn read_reply(body: Option<&str>) -> TranscribeOutcome {
     let data: Option<Value> = body.and_then(|b| serde_json::from_str(b).ok());
 
     // ONLY figures the provider actually reported — never an estimate. Present
-    // if EITHER number came back, because OpenRouter has been known to report
-    // one without the other, and half a truth still beats a guess.
+    // if EITHER number came back, because a provider may report one without
+    // the other, and half a truth still beats a guess.
     let usage_obj = data.as_ref().and_then(|d| d.get("usage"));
     let seconds = usage_obj.and_then(|u| u.get("seconds")).and_then(Value::as_f64);
     let cost = usage_obj.and_then(|u| u.get("cost")).and_then(Value::as_f64);
@@ -1242,25 +1400,41 @@ fn reply_of(mut resp: ureq::http::Response<ureq::Body>) -> Reply {
     }
 }
 
-/// OpenAI (and OpenAI-compatible endpoints) — multipart form-data upload.
+/// OpenAI, and anything that speaks the same API — multipart form-data upload.
+///
+/// `key` is `None` for a server that asks for none, and then no `Authorization`
+/// header goes out at all: `Bearer` with nothing after it is a malformed header,
+/// and a server is entitled to answer that with a 400.
+///
+/// `connect_timeout` bounds only the wait for the connection to open. OpenAI
+/// is always there, so its requests pass `None`; a server of one's own may be
+/// switched off, and without a bound Windows waits some twenty seconds before
+/// saying so.
 fn post_openai(
     url: &str,
-    key: &str,
+    key: Option<&str>,
     model: &str,
     wav: &[u8],
     hint: Option<&str>,
     prompt: Option<&str>,
+    connect_timeout: Option<Duration>,
 ) -> Result<Reply, ureq::Error> {
     let boundary = boundary();
     let body = multipart_body(&openai_fields(model, hint, prompt), wav, &boundary);
-    let auth = format!("Bearer {key}");
     let ct = format!("multipart/form-data; boundary={boundary}");
-    let resp = agent()
-        .post(url)
-        .header("Authorization", auth.as_str())
-        .content_type(ct.as_str())
-        .send(body)?;
-    Ok(reply_of(resp))
+    let mut request = agent().post(url).content_type(ct.as_str());
+    if let Some(auth) = bearer(key) {
+        request = request.header("Authorization", auth.as_str());
+    }
+    if connect_timeout.is_some() {
+        request = request.config().timeout_connect(connect_timeout).build();
+    }
+    Ok(reply_of(request.send(body)?))
+}
+
+/// The `Authorization` value for a key, or `None` when there is no key to send.
+fn bearer(key: Option<&str>) -> Option<String> {
+    key.map(str::trim).filter(|k| !k.is_empty()).map(|k| format!("Bearer {k}"))
 }
 
 fn openai_fields(
@@ -1284,71 +1458,11 @@ fn openai_fields(
     fields
 }
 
-/// OpenRouter STT — JSON + base64 (no multipart).
-fn post_openrouter(
-    url: &str,
-    key: &str,
-    model: &str,
-    wav_base64: &str,
-    hint: Option<&str>,
-    prompt: Option<&str>,
-) -> Result<Reply, ureq::Error> {
-    let body = openrouter_body(model, wav_base64, hint, prompt);
-    let json = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
-    let auth = format!("Bearer {key}");
-    let resp = agent()
-        .post(url)
-        .header("Authorization", auth.as_str())
-        .content_type("application/json")
-        // Optional attribution headers (rankings only; harmless if ignored).
-        .header("HTTP-Referer", "https://github.com/spixyy7/spalevoice")
-        .header("X-Title", "SpaleVoice")
-        .send(json)?;
-    Ok(reply_of(resp))
-}
-
-fn openrouter_body(
-    model: &str,
-    wav_base64: &str,
-    hint: Option<&str>,
-    prompt: Option<&str>,
-) -> Value {
-    let mut body = serde_json::json!({
-        "model": model,
-        "input_audio": { "data": wav_base64, "format": "wav" },
-        "temperature": 0,
-        "response_format": "json"
-    });
-    if let Some(map) = body.as_object_mut() {
-        if let Some(h) = hint {
-            map.insert("language".to_string(), Value::String(h.to_string()));
-        }
-        if let Some(p) = prompt {
-            // `prompt` is not part of OpenRouter's own STT schema, so it goes
-            // through the provider passthrough. Unrecognized provider keys are
-            // dropped silently, so listing several vendors is safe — only the
-            // matched one is forwarded.
-            map.insert(
-                "provider".to_string(),
-                serde_json::json!({
-                    "options": {
-                        "openai": { "prompt": p },
-                        "azure": { "prompt": p },
-                        "groq": { "prompt": p }
-                    }
-                }),
-            );
-        }
-    }
-    body
-}
-
 // ─── ElevenLabs Scribe ───────────────────────────────────────────────────────
-// A third vendor, not reachable through OpenRouter, so it is selected by the
-// MODEL rather than by the base URL and carries its own key. The request shape
-// is OpenAI's multipart upload with different field names — `model_id` instead
-// of `model`, `language_code` instead of `language`, and the key in `xi-api-key`
-// rather than a bearer token.
+// A separate vendor, so it is selected by the MODEL rather than by the base
+// URL and carries its own key. The request shape is OpenAI's multipart upload
+// with different field names — `model_id` instead of `model`, `language_code`
+// instead of `language`, and the key in `xi-api-key` rather than a bearer token.
 const ELEVEN_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
 
 fn post_elevenlabs(
@@ -1516,30 +1630,37 @@ mod tests {
 
 
     #[test]
-    fn key_check_only_uses_documented_read_only_metadata_endpoints() {
-        assert_eq!(key_check_url("https://openrouter.ai/api/v1"), Some("https://openrouter.ai/api/v1/key"));
+    fn key_check_only_uses_the_documented_read_only_metadata_endpoint() {
         assert_eq!(key_check_url("https://api.openai.com/v1/"), Some("https://api.openai.com/v1/models"));
-        for unknown in ["https://custom.example/v1", "http://api.openai.com/v1", "https://openrouter.ai.evil/api/v1"] {
+        // Anything else that speaks the same API has no free probe we have
+        // verified, and the person's own server is never probed at all.
+        for unknown in [
+            "https://custom.example/v1",
+            "http://api.openai.com/v1",
+            "https://api.openai.com.evil/v1",
+            "http://192.168.1.20:8000/v1",
+        ] {
             assert_eq!(key_check_url(unknown), None);
         }
     }
 
     #[test]
-    fn key_check_catches_revoked_keys_and_exhausted_key_limits_without_audio() {
-        let rejected = api_failure(401, serde_json::json!({"error":{"message":"User not found."}}));
-        assert_eq!(key_check_status(&rejected, true), ApiStatus::InvalidKey);
-        let depleted = api_failure(200, serde_json::json!({"data":{"limit_remaining":0}}));
-        assert_eq!(key_check_status(&depleted, true), ApiStatus::QuotaExceeded);
-        let valid = api_failure(200, serde_json::json!({"data":{"limit_remaining":null}}));
-        assert_eq!(key_check_status(&valid, true), ApiStatus::KeyValid);
-        let management = api_failure(200, serde_json::json!({"data":{"is_management_key":true}}));
-        assert_eq!(key_check_status(&management, true), ApiStatus::AccessDenied);
+    fn key_check_catches_revoked_keys_and_exhausted_credit_without_audio() {
+        let rejected = api_failure(401, serde_json::json!({"error":{"message":"Incorrect API key provided."}}));
+        assert_eq!(key_check_status(&rejected), ApiStatus::InvalidKey);
+        let depleted = api_failure(429, serde_json::json!({"error":{"code":"insufficient_quota"}}));
+        assert_eq!(key_check_status(&depleted), ApiStatus::QuotaExceeded);
+        let valid = api_failure(200, serde_json::json!({"data":[{"id":"gpt-transcribe"}]}));
+        assert_eq!(key_check_status(&valid), ApiStatus::KeyValid);
+        // A 200 that is not the list of models proves nothing about the key.
+        let other = api_failure(200, serde_json::json!({"data":{"ok":true}}));
+        assert_eq!(key_check_status(&other), ApiStatus::CheckUnavailable);
     }
 
     #[test]
     fn metadata_permissions_do_not_decide_transcription_permission() {
         let restricted = api_failure(403, serde_json::json!({"error":{"message":"Missing api.model.read"}}));
-        assert_eq!(key_check_status(&restricted, false), ApiStatus::CheckUnavailable);
+        assert_eq!(key_check_status(&restricted), ApiStatus::CheckUnavailable);
         assert_eq!(merge_key_check(ApiStatus::Working, ApiStatus::CheckUnavailable), ApiStatus::Working);
     }
 
@@ -1596,9 +1717,9 @@ mod tests {
 
     #[test]
     fn api_other_providers_report_quota_without_claiming_invalid_key() {
-        let router = api_failure(402, serde_json::json!({"error": {"message": "Insufficient credits"}}));
+        let unpaid = api_failure(402, serde_json::json!({"error": {"message": "Insufficient credits"}}));
         let eleven = api_failure(401, serde_json::json!({"detail": {"status": "quota_exceeded", "message": "Credits exhausted"}}));
-        for reply in [router, eleven] {
+        for reply in [unpaid, eleven] {
             assert_eq!(status_from_reply(&reply), ApiStatus::QuotaExceeded);
             assert!(!retry_reply(&reply));
         }
@@ -1827,29 +1948,17 @@ mod tests {
         assert_eq!(lang_hint("de"), None);
     }
 
-    // ── model slugs ──────────────────────────────────────────────────────────
+    // ── model names ──────────────────────────────────────────────────────────
 
     #[test]
-    fn openrouter_gets_the_vendor_namespace_and_openai_gets_the_bare_name() {
-        assert_eq!(resolve_model("gpt-transcribe", true), "openai/gpt-transcribe");
-        assert_eq!(resolve_model("gpt-transcribe", false), "gpt-transcribe");
-        assert_eq!(resolve_model("openai/gpt-transcribe", false), "gpt-transcribe");
-    }
-
-    #[test]
-    fn a_non_openai_model_keeps_its_own_vendor_rather_than_an_openai_prefix() {
-        // A blanket `openai/` prefix is exactly what the map exists to prevent.
-        assert_eq!(resolve_model("chirp-3", true), "google/chirp-3");
-        assert_eq!(
-            resolve_model("voxtral-mini-transcribe", true),
-            "mistralai/voxtral-mini-transcribe"
-        );
-    }
-
-    #[test]
-    fn an_unmapped_model_is_assumed_to_be_openais_and_a_namespaced_one_is_left_alone() {
-        assert_eq!(resolve_model("gpt-5-transcribe", true), "openai/gpt-5-transcribe");
-        assert_eq!(resolve_model("deepgram/nova-3", true), "deepgram/nova-3");
+    fn openai_is_asked_for_the_bare_name_however_the_setting_was_written() {
+        assert_eq!(bare_model("gpt-transcribe"), "gpt-transcribe");
+        assert_eq!(bare_model(" gpt-transcribe "), "gpt-transcribe");
+        // An older build stored some names with the vendor in front.
+        assert_eq!(bare_model("openai/gpt-transcribe"), "gpt-transcribe");
+        // Any other name is passed on as it is: OPENAI_BASE_URL may point at a
+        // service with names of its own.
+        assert_eq!(bare_model("some-vendor/some-model"), "some-vendor/some-model");
     }
 
     #[test]
@@ -2010,36 +2119,264 @@ mod tests {
         assert_eq!(usable_key("sk-proj-real".to_string()).as_deref(), Some("sk-proj-real"));
     }
 
+    #[test]
+    fn a_server_with_no_address_is_refused_before_a_request_is_built() {
+        let out = transcribe_on_server(None, Some("sk-server".into()), b"RIFF", None, None);
+        let said = out.error.unwrap_or_default();
+        assert!(said.contains("address") && said.contains("Settings"), "{said}");
+        assert!(out.text.is_empty());
+        // An address, and nothing recorded: the same refusal every route gives.
+        let server = OwnServer { base: "http://192.168.1.20:8000/v1".into(), model: "whisper-1".into() };
+        let out = transcribe_on_server(Some(server), None, &[], None, None);
+        assert_eq!(out.error.as_deref(), Some("empty audio"));
+    }
+
+    // ── the person's own server ──────────────────────────────────────────────
+
+    #[test]
+    fn a_server_is_an_address_and_the_model_name_defaults_to_whisper_1() {
+        let v = serde_json::json!({ "serverUrl": "192.168.1.20:8000" });
+        let server = own_server(Some(&v)).expect("an address is all it takes");
+        assert_eq!(server.base, "http://192.168.1.20:8000/v1");
+        assert_eq!(server.model, "whisper-1");
+        let v = serde_json::json!({ "serverUrl": " http://192.168.1.20:8000/v1/ ", "serverModel": " large-v3 " });
+        let server = own_server(Some(&v)).expect("an address is all it takes");
+        assert_eq!(server.base, "http://192.168.1.20:8000/v1");
+        assert_eq!(server.model, "large-v3");
+    }
+
+    #[test]
+    fn no_address_is_no_server() {
+        for v in [
+            serde_json::json!({}),
+            serde_json::json!({ "serverUrl": "" }),
+            serde_json::json!({ "serverUrl": "   " }),
+            serde_json::json!({ "serverUrl": 8000 }),
+            serde_json::json!({ "serverUrl": "/v1", "serverModel": "whisper-1" }),
+        ] {
+            assert!(own_server(Some(&v)).is_none(), "{v}");
+        }
+        assert!(own_server(None).is_none());
+    }
+
+    #[test]
+    fn the_own_server_id_is_a_model_like_any_other_to_the_settings_reader() {
+        // It is neither bumped nor retired: it is somebody's explicit choice.
+        let v = serde_json::json!({ "model": "own-server" });
+        assert_eq!(model_from_settings(Some(&v)), "own-server");
+        assert!(crate::config::is_server_model(&model_from_settings(Some(&v))));
+        assert!(eleven_model_id("own-server").is_none());
+    }
+
+    #[test]
+    fn a_request_without_a_key_carries_no_authorization_at_all() {
+        assert_eq!(bearer(None), None);
+        assert_eq!(bearer(Some("")), None);
+        assert_eq!(bearer(Some("   ")), None);
+        assert_eq!(bearer(Some("sk-test")).as_deref(), Some("Bearer sk-test"));
+    }
+
+    #[test]
+    fn the_servers_status_is_kept_apart_from_openais_even_at_the_same_address() {
+        let server = OwnServer { base: "https://api.example/v1".into(), model: "whisper-1".into() };
+        let openai = api_scope("sk-same", "https://api.example/v1", "whisper-1");
+        let own = server_scope(&server, Some("sk-same"));
+        assert_ne!(own, openai);
+
+        let mut observed = Vec::new();
+        update_observations(&mut observed, &openai, ApiStatus::InvalidKey);
+        assert_eq!(observed_status(&observed, &own), ApiStatus::Unknown, "OpenAI's verdict is not the server's");
+        update_observations(&mut observed, &own, ApiStatus::NetworkError);
+        assert_eq!(observed_status(&observed, &openai), ApiStatus::InvalidKey, "nor the other way round");
+
+        // A different address, model name or key is a different server as far
+        // as what is known about it goes — and so is having no key.
+        let moved = OwnServer { base: "https://other.example/v1".into(), model: "whisper-1".into() };
+        let renamed = OwnServer { base: "https://api.example/v1".into(), model: "large-v3".into() };
+        for other in [
+            server_scope(&moved, Some("sk-same")),
+            server_scope(&renamed, Some("sk-same")),
+            server_scope(&server, Some("sk-other")),
+            server_scope(&server, None),
+        ] {
+            assert_ne!(other, own);
+            assert_eq!(observed_status(&observed, &other), ApiStatus::Unknown);
+        }
+        // What is kept is a fingerprint: neither the key nor the address.
+        assert!(!own.contains("sk-same") && !own.contains("api.example"));
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_named_and_the_reason_is_plain() {
+        use std::io::{Error as IoError, ErrorKind};
+        let host = "192.168.1.20:8000";
+        let refused = ureq::Error::Io(IoError::from(ErrorKind::ConnectionRefused));
+        assert_eq!(
+            server_unreachable_message(&refused, host, &[]),
+            "Your server at 192.168.1.20:8000 did not answer: connection refused."
+        );
+        let slow = ureq::Error::Timeout(ureq::Timeout::Connect);
+        assert_eq!(
+            server_unreachable_message(&slow, host, &[]),
+            "Your server at 192.168.1.20:8000 did not answer: timed out."
+        );
+        assert_eq!(
+            server_unreachable_message(&ureq::Error::HostNotFound, "stt.example.com", &[]),
+            "Your server at stt.example.com did not answer: host not found."
+        );
+        let dropped = ureq::Error::Io(IoError::from(ErrorKind::ConnectionReset));
+        assert!(server_unreachable_message(&dropped, host, &[]).ends_with("connection closed."));
+    }
+
+    #[test]
+    fn a_server_that_is_off_is_not_asked_again_and_a_dropped_connection_is() {
+        use std::io::{Error as IoError, ErrorKind};
+        assert!(!server_worth_retrying(&ureq::Error::Io(IoError::from(ErrorKind::ConnectionRefused))));
+        assert!(!server_worth_retrying(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        // Slow is not gone: the first request may still be running there.
+        assert!(!server_worth_retrying(&ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert!(!server_worth_retrying(&ureq::Error::HostNotFound));
+        assert!(server_worth_retrying(&ureq::Error::Io(IoError::from(ErrorKind::ConnectionReset))));
+    }
+
+    #[test]
+    fn a_server_that_answers_with_an_error_is_quoted_with_its_status() {
+        // OpenAI's shape, which most of these servers copy.
+        let r = api_failure(400, serde_json::json!({ "error": { "message": "Model 'large' is not loaded." } }));
+        assert_eq!(server_error_message(&r, &[]), "Your server answered 400: Model 'large' is not loaded.");
+        // The two shapes the ones that do not copy it tend to send.
+        let r = api_failure(404, serde_json::json!({ "detail": "Not Found" }));
+        assert_eq!(server_error_message(&r, &[]), "Your server answered 404: Not Found");
+        let r = api_failure(500, serde_json::json!({ "error": "out of memory" }));
+        assert_eq!(server_error_message(&r, &[]), "Your server answered 500: out of memory");
+        // No body worth quoting: the status text.
+        let r = Reply { status: 502, reason: "Bad Gateway", body: Some("<html>upstream</html>".into()) };
+        assert_eq!(server_error_message(&r, &[]), "Your server answered 502: Bad Gateway");
+        // And never a paragraph.
+        let long = "x".repeat(900);
+        let r = api_failure(500, serde_json::json!({ "detail": long }));
+        assert!(server_error_message(&r, &[]).chars().count() < 240);
+    }
+
+    #[test]
+    fn nothing_typed_as_a_credential_comes_back_out_in_a_message() {
+        // A server may quote the request back; the key and whatever stood in
+        // front of the `@` in the address are both taken out.
+        let r = api_failure(401, serde_json::json!({ "error": { "message": "token sk-server-1 (user:secret) rejected" } }));
+        let said = server_error_message(&r, &["sk-server-1", "user:secret", "secret"]);
+        assert!(!said.contains("sk-server-1") && !said.contains("secret"), "{said}");
+        assert!(said.starts_with("Your server answered 401: "));
+
+        let bad = ureq::Error::BadUri("http://user:secret@stt.example.com/v1/audio/transcriptions".into());
+        let said = server_unreachable_message(&bad, "stt.example.com", &["", "user:secret", "secret"]);
+        assert!(!said.contains("secret"), "{said}");
+    }
+
+    #[test]
+    fn a_missing_key_leaves_a_message_as_it_was() {
+        // `str::replace("", …)` would put the marker between every two letters.
+        assert_eq!(redact("Not Found", &[""]), "Not Found");
+        assert_eq!(redact("Not Found", &[]), "Not Found");
+        assert_eq!(redact("key sk-abc refused", &["", "sk-abc"]), "key [redacted] refused");
+        let r = api_failure(404, serde_json::json!({ "detail": "Not Found" }));
+        assert_eq!(server_error_message(&r, &["", "", ""]), "Your server answered 404: Not Found");
+    }
+
+    /// One request sent to a listener on this machine: what arrived, and what
+    /// came back. `None` when the test cannot be run here — a proxy named in
+    /// the environment would carry the request somewhere else.
+    fn one_request(key: Option<&str>, status_line: &str, body: &'static str) -> Option<(String, Reply)> {
+        use std::io::{Read, Write};
+        if ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            return None;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let addr = listener.local_addr().ok()?;
+        let answer = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().ok()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+            let mut got: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 4096];
+            // The upload ends with the closing multipart delimiter.
+            while !got.ends_with(b"--\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+            Some(String::from_utf8_lossy(&got).to_string())
+        });
+        let url = format!("http://{addr}/v1/audio/transcriptions");
+        let reply = post_openai(
+            &url,
+            key,
+            "whisper-1",
+            b"RIFFDATA",
+            Some("sr"),
+            Some("Spale"),
+            Some(Duration::from_secs(5)),
+        )
+        .ok()?;
+        Some((server.join().ok()??, reply))
+    }
+
+    #[test]
+    fn the_server_is_sent_openais_request_and_no_authorization_without_a_key() {
+        let Some((sent, reply)) = one_request(None, "200 OK", r#"{"text":"zdravo"}"#) else { return };
+        let (head, body) = sent.split_once("\r\n\r\n").unwrap_or((sent.as_str(), ""));
+        assert!(head.starts_with("POST /v1/audio/transcriptions HTTP/1.1\r\n"), "{head}");
+        assert!(!head.to_lowercase().contains("authorization"), "no key, no header: {head}");
+        assert!(head.to_lowercase().contains("content-type: multipart/form-data; boundary="));
+        for field in [
+            "name=\"model\"\r\n\r\nwhisper-1\r\n",
+            "name=\"response_format\"\r\n\r\njson\r\n",
+            "name=\"temperature\"\r\n\r\n0\r\n",
+            "name=\"language\"\r\n\r\nsr\r\n",
+            "name=\"prompt\"\r\n\r\nSpale\r\n",
+            "name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFFDATA\r\n",
+        ] {
+            assert!(body.contains(field), "{field:?} is missing from the upload");
+        }
+        assert_eq!(reply.status, 200);
+        assert_eq!(read_reply(reply.body.as_deref()).text, "zdravo");
+    }
+
+    #[test]
+    fn a_saved_key_goes_to_the_server_as_a_bearer_token() {
+        let Some((sent, _)) = one_request(Some("sk-server-1"), "200 OK", r#"{"text":"zdravo"}"#) else { return };
+        let head = sent.split_once("\r\n\r\n").map_or(sent.as_str(), |(head, _)| head).to_lowercase();
+        assert!(head.lines().any(|line| line == "authorization: bearer sk-server-1"), "{head}");
+    }
+
+    #[test]
+    fn an_error_status_from_the_server_comes_back_as_a_reply_with_its_body() {
+        // Not as a failure to connect: the status decides what is reported, and
+        // the body is the message.
+        let Some((_, reply)) = one_request(None, "404 Not Found", r#"{"detail":"Not Found"}"#) else { return };
+        assert_eq!(reply.status, 404);
+        assert_eq!(server_error_message(&reply, &[]), "Your server answered 404: Not Found");
+    }
+
     // ── the endpoint ─────────────────────────────────────────────────────────
 
     #[test]
-    fn an_openrouter_key_forces_the_openrouter_endpoint() {
-        // Otherwise a base URL that did not reach us from .env sends an
-        // OpenRouter key to api.openai.com, which is a 401 nobody can explain.
-        let (base, or) = resolve_endpoint(false, "sk-or-v1-abc", "https://api.openai.com/v1");
-        assert_eq!(base, "https://openrouter.ai/api/v1");
-        assert!(or);
-    }
-
-    #[test]
-    fn an_openai_key_is_left_on_whatever_base_url_was_configured() {
-        let (base, or) = resolve_endpoint(false, "sk-proj-abc", "https://api.openai.com/v1/");
-        assert_eq!(base, "https://api.openai.com/v1", "trailing slashes are stripped");
-        assert!(!or);
-    }
-
-    #[test]
-    fn a_base_url_that_already_names_openrouter_is_respected_in_any_casing() {
-        let (base, or) = resolve_endpoint(false, "sk-abc", "https://OpenRouter.AI/api/v1");
-        assert_eq!(base, "https://OpenRouter.AI/api/v1");
-        assert!(or);
-    }
-
-    #[test]
-    fn scribe_never_goes_through_openrouter_whatever_the_key_or_base_url_says() {
-        // ElevenLabs is its own vendor with its own key; the base URL has no say.
-        let (_, or) = resolve_endpoint(true, "sk-or-v1-abc", "https://openrouter.ai/api/v1");
-        assert!(!or);
+    fn an_openai_model_goes_to_whatever_base_url_was_configured() {
+        assert_eq!(openai_base("https://api.openai.com/v1/"), "https://api.openai.com/v1", "trailing slashes are stripped");
+        assert_eq!(openai_base(DEFAULT_BASE_URL), DEFAULT_BASE_URL);
+        // OPENAI_BASE_URL in .env is used exactly as written. Nothing about it
+        // is rewritten, and the key is not consulted: there is one address and
+        // every OpenAI model's request goes to it.
+        assert_eq!(openai_base("http://192.168.1.20:8000/v1"), "http://192.168.1.20:8000/v1");
+        assert_eq!(openai_base("https://Proxy.Example/api/v1//"), "https://Proxy.Example/api/v1");
     }
 
     // ── the request bodies ───────────────────────────────────────────────────
@@ -2090,29 +2427,6 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_sends_json_with_base64_audio_rather_than_a_file_upload() {
-        let body = openrouter_body("openai/gpt-transcribe", "QUJD", Some("sr"), None);
-        assert_eq!(body["model"], "openai/gpt-transcribe");
-        assert_eq!(body["input_audio"]["data"], "QUJD");
-        assert_eq!(body["input_audio"]["format"], "wav");
-        assert_eq!(body["temperature"], 0);
-        assert_eq!(body["response_format"], "json");
-        assert_eq!(body["language"], "sr");
-        assert!(body.get("provider").is_none(), "no prompt, no passthrough");
-    }
-
-    #[test]
-    fn the_openrouter_prompt_rides_the_provider_passthrough_for_every_vendor_listed() {
-        // Unrecognized provider keys are dropped silently, so naming three is
-        // safe — only the vendor that actually serves the request sees it.
-        let body = openrouter_body("openai/whisper-1", "QUJD", None, Some("Spale"));
-        for vendor in ["openai", "azure", "groq"] {
-            assert_eq!(body["provider"]["options"][vendor]["prompt"], "Spale", "{vendor}");
-        }
-        assert!(body.get("language").is_none(), "auto-detect sends no hint");
-    }
-
-    #[test]
     fn elevenlabs_turns_audio_tagging_and_diarization_off() {
         let fields = eleven_fields("scribe_v2", Some("sr"), "");
         let get = |k: &str| -> Option<String> {
@@ -2155,7 +2469,7 @@ mod tests {
         assert_eq!(with.text, "zdravo");
         assert_eq!(with.usage, Some(Usage { seconds: Some(2.5), cost: Some(0.004) }));
 
-        // OpenAI direct reports neither. Nothing is estimated from the audio
+        // A reply with no usage block. Nothing is estimated from the audio
         // length or a price list — the counters simply get no figure.
         let without = read_reply(Some(r#"{"text":"zdravo"}"#));
         assert_eq!(without.usage, None);
@@ -2245,8 +2559,8 @@ mod tests {
             body: Some(r#"{"error":{"message":"Incorrect API key provided"}}"#.into()),
         });
         let message =
-            format!("OpenRouter rejected the API key (401: {detail}) — paste a fresh key in Settings.");
-        assert!(message.contains("OpenRouter"));
+            format!("OpenAI rejected the API key (401: {detail}) — paste a fresh key in Settings.");
+        assert!(message.contains("OpenAI"));
         assert!(message.contains("paste a fresh key in Settings"));
         assert!(!message.contains("sk-"));
     }
@@ -2265,12 +2579,6 @@ mod tests {
         // rather than failing the whole utterance.
         assert_eq!(decode_wav_base64("QUJDQ").as_deref(), Ok(&b"ABC"[..]));
         assert_eq!(decode_wav_base64(""), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn the_bytes_survive_the_round_trip_openrouter_needs() {
-        let wav: Vec<u8> = (0..=255u8).collect();
-        assert_eq!(decode_wav_base64(&encode_wav_base64(&wav)), Ok(wav));
     }
 
     // ── config ───────────────────────────────────────────────────────────────
@@ -2300,6 +2608,19 @@ mod tests {
         assert_eq!(model_from_settings(Some(&v)), DEFAULT_MODEL);
         let v = serde_json::json!({ "model": "openai/gpt-4o-transcribe" });
         assert_eq!(model_from_settings(Some(&v)), DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn a_model_nothing_answers_to_any_more_never_reaches_a_request() {
+        // Whatever the generation says: the file may not have been rewritten
+        // yet, and the request would fail either way.
+        for gone in RETIRED_MODELS {
+            let v = serde_json::json!({ "model": gone, "modelGeneration": MODEL_GENERATION });
+            assert_eq!(model_from_settings(Some(&v)), DEFAULT_MODEL, "{gone}");
+        }
+        // The models kept on this computer with similar names are not those.
+        let v = serde_json::json!({ "model": "local-large-v3", "modelGeneration": MODEL_GENERATION });
+        assert_eq!(model_from_settings(Some(&v)), "local-large-v3");
     }
 
     #[test]

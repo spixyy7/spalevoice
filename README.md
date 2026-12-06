@@ -6,8 +6,10 @@ whatever field has focus: your editor, a browser bar, a chat box, anything.
 You choose who does the listening:
 
 - **A cloud model, with your own key.** OpenAI (`gpt-transcribe`, `gpt-4o-transcribe`,
-  `gpt-4o-mini-transcribe`), the same models through OpenRouter, or ElevenLabs Scribe.
-  You pay the provider directly; SpaleVoice adds nothing on top.
+  `gpt-4o-mini-transcribe`) or ElevenLabs Scribe. You pay the provider directly;
+  SpaleVoice adds nothing on top.
+- **Your own server.** Anything that implements OpenAI's
+  `POST /v1/audio/transcriptions`, at an address you enter.
 - **A model on your own computer.** Whisper (base, small, medium, large v3 turbo,
   and two Serbian fine-tunes), NVIDIA Parakeet or Cohere Transcribe, downloaded
   once from their publishers. Nothing leaves the machine and nothing is billed.
@@ -41,7 +43,7 @@ Everything else is in Settings (click the tray icon):
   sensitivity, your own word list.
 - **Text**: type it in, copy it to the clipboard, or show it in a small window;
   add a space or press Enter after.
-- **Models**: cloud models and keys, local model downloads.
+- **Models**: cloud models and keys, your own server, local model downloads.
 - **Shortcuts**: any key combination, or a spare mouse button (Mouse 4 / Mouse 5
   on their own; right and middle click with a modifier). On a mouse button,
   hold-to-talk is a real hold.
@@ -51,10 +53,27 @@ Everything else is in Settings (click the tray icon):
 - **App**: interface language (English, Serbian, Chinese), theme, start with
   Windows, sounds, pause while a full-screen app is in front.
 
+### Your own server
+
+Settings → Models → Cloud → **Your own server** has three fields:
+
+- **Address**: where the server is, for example `http://192.168.1.20:8000/v1`.
+  Each phrase is sent to `<address>/audio/transcriptions`. An address without a
+  path gets `/v1`, and one without `http://` or `https://` gets `http://`.
+- **Model name**: what the server expects in the `model` field. Left empty,
+  `whisper-1` is sent.
+- **Key**: only if the server asks for one. It is sent as a bearer token.
+
+The server has to take OpenAI's request, a multipart upload with `file`, `model`,
+`response_format=json`, `temperature` and, when set, `language` and `prompt`, and
+answer with JSON that has a `text` field.
+
 ## Privacy
 
 - With a cloud model, each recorded phrase is sent to the provider you picked,
   with your key, and nowhere else.
+- With your own server, each recorded phrase is sent to the address you entered,
+  and nowhere else.
 - With a local model, your voice is not sent anywhere. Once a day SpaleVoice asks
   the publisher of each model you downloaded (Hugging Face or GitHub) whether a
   newer copy exists, and fetches it if so.
@@ -115,9 +134,13 @@ the process environment.
 
 | Name | Meaning |
 |---|---|
-| `OPENAI_API_KEY` | OpenAI key, or an OpenRouter key together with the next line |
-| `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` to go through OpenRouter (default `https://api.openai.com/v1`) |
+| `OPENAI_API_KEY` | OpenAI key |
+| `OPENAI_BASE_URL` | Where the OpenAI models' requests go (default `https://api.openai.com/v1`) |
 | `ELEVENLABS_API_KEY` | ElevenLabs key, for Scribe |
+| `SPALEVOICE_SERVER_KEY` | Key for your own server, if it asks for one |
+
+The address and model name of your own server are not keys. They are settings,
+kept in `%APPDATA%\spalevoice\config.json` as `serverUrl` and `serverModel`.
 
 A `.env` changed while the app runs is picked up without a restart.
 

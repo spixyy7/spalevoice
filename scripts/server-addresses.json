@@ -1,0 +1,23 @@
+[
+  ["", ""],
+  ["   ", ""],
+  ["192.168.1.20:8000", "http://192.168.1.20:8000/v1"],
+  ["  http://192.168.1.20:8000/v1  ", "http://192.168.1.20:8000/v1"],
+  ["http://192.168.1.20:8000/v1/", "http://192.168.1.20:8000/v1"],
+  ["http://192.168.1.20:8000/v1///", "http://192.168.1.20:8000/v1"],
+  ["http://192.168.1.20:8000/v1/audio/transcriptions", "http://192.168.1.20:8000/v1"],
+  ["http://192.168.1.20:8000/v1/audio/transcriptions/", "http://192.168.1.20:8000/v1"],
+  ["http://192.168.1.20:8000/audio/transcriptions", "http://192.168.1.20:8000/v1"],
+  ["localhost:8000", "http://localhost:8000/v1"],
+  ["localhost:8000/", "http://localhost:8000/v1"],
+  ["https://stt.example.com", "https://stt.example.com/v1"],
+  ["https://stt.example.com/", "https://stt.example.com/v1"],
+  ["https://stt.example.com/api/v2", "https://stt.example.com/api/v2"],
+  ["stt.example.com/openai/v1/", "http://stt.example.com/openai/v1"],
+  ["HTTPS://STT.example.com", "HTTPS://STT.example.com/v1"],
+  ["http://user:secret@stt.example.com:8000", "http://user:secret@stt.example.com:8000/v1"],
+  ["[::1]:8000", "http://[::1]:8000/v1"],
+  ["http://", ""],
+  ["/v1", ""],
+  ["/audio/transcriptions", ""]
+]

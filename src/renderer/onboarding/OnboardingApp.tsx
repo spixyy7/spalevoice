@@ -44,7 +44,7 @@ const CHOICES: Choice[] = [
     name: 'GPT Transcribe',
     tagKey: 'model.tag.smartest',
     price: '$0.27',
-    via: 'OpenRouter',
+    via: 'OpenAI',
     detail: {
       en: 'The safe default. Handles Serbian, English and Chinese well and needs only the key you just entered.',
       sr: 'Sigurna podrazumevana opcija. Dobro hvata srpski, engleski i kineski, i traži samo ključ koji ste uneli.',
@@ -69,7 +69,7 @@ const CHOICES: Choice[] = [
     name: 'GPT-4o Mini Transcribe',
     tagKey: 'model.tag.cheapest',
     price: '$0.18',
-    via: 'OpenRouter',
+    via: 'OpenAI',
     detail: {
       en: 'Quickest and cheapest. Noticeably weaker on accents and on anything that is not English.',
       sr: 'Najbrži i najjeftiniji. Osetno slabiji na naglascima i na svemu što nije engleski.',

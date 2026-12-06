@@ -351,6 +351,7 @@ html.sv-settings-doc body {
   color: var(--sv-ink-dim);
 }
 .sv-hero.nokey .sv-hero-title,
+.sv-hero.noserver .sv-hero-title,
 .sv-hero.nolocal .sv-hero-title,
 .sv-hero.fault .sv-hero-title { color: var(--sv-over-ink); }
 
@@ -834,11 +835,26 @@ ol.sv-mp-steps {
 .sv-mp-done.fault { color: var(--sv-over-ink); }
 .sv-mp-panel > .sv-mp-key { margin-top: 10px; }
 
+/* Your own server: three fields that are saved together, each named at its
+   left the way every row of the window is. */
+.sv-mp-server { display: flex; flex-direction: column; gap: 10px; }
+.sv-mp-panel > .sv-mp-server { margin-top: 10px; }
+.sv-mp-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+.sv-mp-field-label { font-size: 12.5px; color: var(--sv-ink-dim); }
+
 .sv-mp > .sv-disc { border-top: 1px solid var(--sv-rule-soft); }
 
 @media (max-width: 600px) {
   .sv-mp-step-head { flex-direction: column; align-items: stretch; gap: 9px; }
   .sv-mp-step-head .sv-btn { align-self: flex-start; }
+  .sv-mp-fields { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .sv-mp-fields > .sv-input,
+  .sv-mp-fields > .sv-keyinput { margin-bottom: 5px; }
 }
 
 /* ── Fault banner ── */

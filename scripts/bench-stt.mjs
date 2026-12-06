@@ -10,7 +10,7 @@
  *   --truth-file <path>   Same, read from a file (one line per audio file when
  *                         benchmarking a directory, in sorted filename order).
  *   --lang sr|en|auto     Language hint. Default: sr.
- *   --models a,b,c        Override the model set (bare names or OR slugs).
+ *   --models a,b,c        Override the model set, by the names the endpoint uses.
  *   --prompt "<text>"     Vocabulary biasing to send with every request.
  *   --repeat N            Run each model N times (default 1) and average latency.
  *
@@ -40,20 +40,7 @@ const DEFAULT_MODELS = [
   'gpt-transcribe',
   'gpt-4o-transcribe',
   'gpt-4o-mini-transcribe',
-  'whisper-large-v3',
-  'chirp-3',
 ];
-
-const OPENROUTER_SLUGS = {
-  'gpt-transcribe': 'openai/gpt-transcribe',
-  'gpt-4o-transcribe': 'openai/gpt-4o-transcribe',
-  'gpt-4o-mini-transcribe': 'openai/gpt-4o-mini-transcribe',
-  'whisper-1': 'openai/whisper-1',
-  'whisper-large-v3': 'openai/whisper-large-v3',
-  'whisper-large-v3-turbo': 'openai/whisper-large-v3-turbo',
-  'chirp-3': 'google/chirp-3',
-  'voxtral-mini-transcribe': 'mistralai/voxtral-mini-transcribe',
-};
 
 // ─── args ─────────────────────────────────────────────────────────────────────
 function parseArgs(argv) {
@@ -144,45 +131,25 @@ function score(hyp, ref) {
 }
 
 // ─── request ──────────────────────────────────────────────────────────────────
-function resolveModel(bare, isOpenRouter) {
+/** OpenAI only understands its own bare names; an older build stored some
+ *  with the vendor in front. */
+function resolveModel(bare) {
   const m = bare.trim();
-  if (isOpenRouter) return m.includes('/') ? m : (OPENROUTER_SLUGS[m] || `openai/${m}`);
   return m.startsWith('openai/') ? m.slice('openai/'.length) : m;
 }
 
-async function transcribe({ url, key, isOpenRouter, model, wav, lang, prompt }) {
+/** The request the app sends: OpenAI's multipart upload. */
+async function transcribe({ url, key, model, wav, lang, prompt }) {
   const hint = lang === 'auto' ? null : lang;
   const started = Date.now();
-  let res;
-  if (isOpenRouter) {
-    const body = {
-      model,
-      input_audio: { data: wav.toString('base64'), format: 'wav' },
-      temperature: 0,
-      response_format: 'json',
-    };
-    if (hint) body.language = hint;
-    if (prompt) body.provider = { options: { openai: { prompt }, azure: { prompt }, groq: { prompt } } };
-    res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'https://github.com/spixyy7/spalevoice',
-        'X-Title': 'SpaleVoice',
-      },
-      body: JSON.stringify(body),
-    });
-  } else {
-    const form = new FormData();
-    form.append('model', model);
-    form.append('response_format', 'json');
-    form.append('temperature', '0');
-    if (hint) form.append('language', hint);
-    if (prompt) form.append('prompt', prompt);
-    form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
-    res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
-  }
+  const form = new FormData();
+  form.append('model', model);
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  if (hint) form.append('language', hint);
+  if (prompt) form.append('prompt', prompt);
+  form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+  const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
   const ms = Date.now() - started;
   const raw = await res.text();
   let body;
@@ -213,15 +180,11 @@ else if (args.truth) truths = [args.truth];
 
 const key = env.OPENAI_API_KEY;
 if (!key || key === 'sk-...') { console.error('✗ No OPENAI_API_KEY — set it in .env first.'); process.exit(1); }
-const rawBase = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
-const baseUrl = (key.startsWith('sk-or-') && !/openrouter\.ai/i.test(rawBase))
-  ? 'https://openrouter.ai/api/v1'
-  : rawBase;
-const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
+const baseUrl = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
 const url = `${baseUrl}/audio/transcriptions`;
 const models = args.models || DEFAULT_MODELS;
 
-console.log(`Provider : ${isOpenRouter ? 'OpenRouter' : 'OpenAI'} (${baseUrl})`);
+console.log(`Endpoint : ${baseUrl}`);
 console.log(`Key      : ${key.slice(0, 6)}…${key.slice(-4)}`);
 console.log(`Language : ${args.lang}`);
 console.log(`Clips    : ${files.length}${args.repeat > 1 ? ` × ${args.repeat} runs` : ''}`);
@@ -232,7 +195,7 @@ console.log('');
 const summary = [];
 
 for (const bare of models) {
-  const model = resolveModel(bare, isOpenRouter);
+  const model = resolveModel(bare);
   console.log(`── ${bare}${model !== bare ? `  (${model})` : ''} ─────────────────────────`);
   let totalMs = 0;
   let totalCost = 0;
@@ -246,7 +209,7 @@ for (const bare of models) {
     const truth = truths[i]?.trim();
     let last = null;
     for (let r = 0; r < args.repeat; r++) {
-      last = await transcribe({ url, key, isOpenRouter, model, wav, lang: args.lang, prompt: args.prompt });
+      last = await transcribe({ url, key, model, wav, lang: args.lang, prompt: args.prompt });
       totalMs += last.ms;
       if (typeof last.cost === 'number') { totalCost += last.cost; costKnown = true; }
       if (last.error) break;

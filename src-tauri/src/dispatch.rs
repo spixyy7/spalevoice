@@ -209,6 +209,18 @@ pub fn dispatch(
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
         }
+        // The optional key for the person's own server. Its address and model
+        // name are ordinary settings and arrive through `patchSettings`.
+        "setServerKey" => {
+            crate::config::set_server_key(&s(args, 0));
+            crate::relay::broadcast_config(app);
+            json!({ "ok": true })
+        }
+        "clearServerKey" => {
+            crate::config::clear_server_key();
+            crate::relay::broadcast_config(app);
+            json!({ "ok": true })
+        }
         "setModel" => {
             crate::config::set_model(&s(args, 0));
             crate::relay::broadcast_config(app);

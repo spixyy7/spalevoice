@@ -49,6 +49,15 @@ const MODEL_GENERATION: i64 = 2;
 /// Defaults a previous version shipped. Anyone still on one of these was never
 /// making a choice, just inheriting it — so they get carried to the new one.
 const SUPERSEDED_DEFAULTS: [&str; 2] = ["gpt-4o-transcribe", "openai/gpt-4o-transcribe"];
+/// Two models an earlier version listed. OpenAI has never offered either: they
+/// were answered by a relay service this app no longer talks to, so an install
+/// that still has one selected would fail on every sentence. It is moved to
+/// the default cloud model instead; see `migrate`.
+const RETIRED_MODELS: [&str; 2] = ["chirp-3", "whisper-large-v3"];
+/// The model id that means "my own server" — `SERVER_MODEL` in
+/// `src/shared/models.ts`. A sentinel, not a vendor's name for anything: the
+/// name that server is asked for is the `serverModel` setting.
+pub const SERVER_MODEL: &str = "own-server";
 const DEFAULT_HOTKEY: &str = "Control+Alt+K";
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_SOUND_VOLUME: f64 = 0.8;
@@ -87,6 +96,10 @@ pub fn default_settings() -> Value {
     json!({
         // Voice input
         "model": DEFAULT_MODEL,
+        // Your own server: its address and the model name it is asked for.
+        // Both empty until somebody fills them in under Settings → Models.
+        "serverUrl": "",
+        "serverModel": "",
         "language": "sr",
         "micId": "",
         "recordingMode": "toggle",
@@ -516,6 +529,18 @@ pub fn migrate(raw: &Value) -> Value {
         merged.insert("modelGeneration".to_string(), json!(MODEL_GENERATION));
     }
 
+    // A model that can no longer be reached is not a choice that can be kept.
+    // Unlike the bump above this is not tied to the generation: whenever one of
+    // these names turns up, however it got there, the next sentence would fail.
+    if merged
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|m| RETIRED_MODELS.contains(&m.trim()))
+        .unwrap_or(false)
+    {
+        merged.insert("model".to_string(), json!(DEFAULT_MODEL));
+    }
+
     // 'ptt' was removed: it advertised global push-to-talk but behaved like hold.
     // Anyone who picked it wanted press-and-hold, so that is where they land.
     if merged.get("recordingMode").and_then(|v| v.as_str()) == Some("ptt") {
@@ -550,6 +575,13 @@ pub fn migrate(raw: &Value) -> Value {
     }
     if !truthy(merged.get("model")) {
         merged.insert("model".to_string(), json!(DEFAULT_MODEL));
+    }
+    // The server's address and model name are text. Anything else in their
+    // place came from a hand-edited file, and is no address.
+    for key in ["serverUrl", "serverModel"] {
+        if !merged.get(key).map(|v| v.is_string()).unwrap_or(false) {
+            merged.insert(key.to_string(), json!(""));
+        }
     }
     if !truthy(merged.get("hotkeyToggleRecord")) {
         merged.insert("hotkeyToggleRecord".to_string(), json!(DEFAULT_HOTKEY));
@@ -653,8 +685,15 @@ fn settings_cache() -> &'static Mutex<Option<Value>> {
 /// bump is a recorded decision rather than something re-derived (and possibly
 /// re-applied) on every launch — and a config.json that is already current is
 /// left alone, which is what keeps a launch from touching the file at all.
+///
+/// A model the migration moved off a retired name is written back too: the
+/// transcription client reads the model from the file, not from this module.
 fn needs_write_back(raw: &Value, migrated: &Value) -> bool {
     raw.get("modelGeneration") != migrated.get("modelGeneration")
+        || raw
+            .get("model")
+            .and_then(|m| m.as_str())
+            .is_some_and(|m| RETIRED_MODELS.contains(&m.trim()))
 }
 
 fn load_settings(force: bool) -> Value {
@@ -771,12 +810,18 @@ pub fn base_url() -> String {
     env_var("OPENAI_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
 }
 
-/// ElevenLabs is not reachable through OpenRouter — it is its own vendor with
-/// its own key. Kept in the same .env store so there is still exactly one place
-/// a secret lives, and still never crossing the bridge.
+/// ElevenLabs is its own vendor with its own key. Kept in the same .env store
+/// so there is still exactly one place a secret lives, and still never crossing
+/// the bridge.
 pub fn eleven_key() -> Option<String> {
     // `env_var` has already trimmed and rejected the empty string.
     env_var("ELEVENLABS_API_KEY")
+}
+
+/// The key for the person's own server, when it asks for one. Most servers on
+/// a local network do not, so `None` here is an ordinary state and not a fault.
+pub fn server_key() -> Option<String> {
+    env_var("SPALEVOICE_SERVER_KEY")
 }
 
 /// The selected transcription model.
@@ -826,34 +871,26 @@ pub fn lang() -> String {
 /// client.
 pub fn public_config() -> Value {
     let model = model();
-    let key = api_key();
-    let has_key = key.is_some();
-    let has_eleven_key = eleven_key().is_some();
-    let endpoint = endpoint_of(&env_var("OPENAI_BASE_URL").unwrap_or_default(), key.as_deref());
-    public_config_of(&model, has_key, has_eleven_key, endpoint, &hotkey(), &lang(), &mic_id(), crate::transcribe::api_status())
+    let has = Has {
+        key: api_key().is_some(),
+        eleven_key: eleven_key().is_some(),
+        server: !server_base(&js_string(load_settings(false).get("serverUrl"))).is_empty(),
+        server_key: server_key().is_some(),
+    };
+    public_config_of(&model, has, &hotkey(), &lang(), &mic_id(), crate::transcribe::api_status())
 }
 
-/// Which cloud an OpenAI-style request would actually reach: the same rule
-/// `transcribe::resolve_endpoint` applies when it sends one — an `sk-or-` key
-/// is OpenRouter's whatever the base URL says, and so is any base URL that
-/// names openrouter.ai. Only the NAME crosses to the panel, never the key.
-fn endpoint_of(base_url: &str, key: Option<&str>) -> &'static str {
-    let base = base_url.to_lowercase();
-    if base.contains("openrouter.ai") || key.map_or(false, |k| k.starts_with("sk-or-")) {
-        "openrouter"
-    } else {
-        "openai"
-    }
-}
-
-/// Where the audio for `model` goes, by name: the vendor the model implies,
-/// and for the OpenAI-style ones the endpoint the key implies.
-fn provider_of(model: &str, endpoint: &'static str) -> &'static str {
-    match provider_for(model) {
-        "local" => "local",
-        "elevenlabs" => "elevenlabs",
-        _ => endpoint,
-    }
+/// What this copy has, as the four booleans the renderer is told. Never the
+/// keys, and never the address: only whether each is there.
+#[derive(Clone, Copy, Default)]
+struct Has {
+    /// The OpenAI key.
+    key: bool,
+    eleven_key: bool,
+    /// The person's own server has an address.
+    server: bool,
+    /// A key is saved for that server. It is optional.
+    server_key: bool,
 }
 
 /// The projection itself, taking only what it is allowed to see. Separate from
@@ -862,9 +899,7 @@ fn provider_of(model: &str, endpoint: &'static str) -> &'static str {
 /// the test that lists the fields failing.
 fn public_config_of(
     model: &str,
-    has_key: bool,
-    has_eleven_key: bool,
-    endpoint: &'static str,
+    has: Has,
     hotkey: &str,
     lang: &str,
     mic_id: &str,
@@ -872,15 +907,17 @@ fn public_config_of(
 ) -> Value {
     json!({
         "apiStatus": api_status,
-        "hasKey": has_key,
-        "hasElevenKey": has_eleven_key,
+        "hasKey": has.key,
+        "hasElevenKey": has.eleven_key,
+        "hasServer": has.server,
+        "hasServerKey": has.server_key,
         // Where the next sentence goes, said in one word so the panel can say
-        // it in one line: local, elevenlabs, openrouter or openai.
-        "provider": provider_of(model, endpoint),
-        // Worked out here, where the model and both keys are all in scope, rather
-        // than in the engine — which had only `hasKey` and therefore only one
-        // answer, and gave it for every model.
-        "missingKey": missing_key_for(model, has_key, has_eleven_key),
+        // it in one line: local, elevenlabs, server or openai.
+        "provider": provider_for(model),
+        // Worked out here, where the model, the keys and the server's address
+        // are all in scope, rather than in the engine — which had only `hasKey`
+        // and therefore only one answer, and gave it for every model.
+        "missingKey": missing_key_for(model, has.key, has.eleven_key, has.server),
         "model": model,
         "hotkey": hotkey,
         "lang": lang,
@@ -913,9 +950,17 @@ fn eleven_model_id(model: &str) -> Option<String> {
     }
 }
 
+/// The model id that means "send this to my own server".
+pub fn is_server_model(model: &str) -> bool {
+    model.trim() == SERVER_MODEL
+}
+
 fn provider_for(model: &str) -> &'static str {
     if is_local_model(model) {
         return "local";
+    }
+    if is_server_model(model) {
+        return "server";
     }
     if eleven_model_id(model).is_some() {
         return "elevenlabs";
@@ -923,9 +968,17 @@ fn provider_for(model: &str) -> &'static str {
     "openai"
 }
 
-/// What this model still needs, given which keys are actually set. `null` when
-/// it can run.
-fn missing_key_for(model: &str, has_openai_key: bool, has_eleven_key: bool) -> Value {
+/// What this model still needs, given which keys are actually set and whether
+/// the person's own server has an address. `null` when it can run.
+///
+/// `"server"` is not a key: a server of one's own may ask for none, so the one
+/// thing it cannot run without is somewhere to send the audio.
+fn missing_key_for(
+    model: &str,
+    has_openai_key: bool,
+    has_eleven_key: bool,
+    has_server: bool,
+) -> Value {
     match provider_for(model) {
         "local" => Value::Null,
         "elevenlabs" => {
@@ -933,6 +986,13 @@ fn missing_key_for(model: &str, has_openai_key: bool, has_eleven_key: bool) -> V
                 Value::Null
             } else {
                 json!("elevenlabs")
+            }
+        }
+        "server" => {
+            if has_server {
+                Value::Null
+            } else {
+                json!("server")
             }
         }
         _ => {
@@ -943,6 +1003,99 @@ fn missing_key_for(model: &str, has_openai_key: bool, has_eleven_key: bool) -> V
             }
         }
     }
+}
+
+// ─── The address of the person's own server ──────────────────────────────────
+
+/// What a pasted endpoint ends in. The request path is always added back, so a
+/// full URL copied out of a server's documentation works as an address.
+const TRANSCRIPTIONS_PATH: &str = "/audio/transcriptions";
+
+/// The length of a leading `scheme://`, or `None` when the text has none.
+/// `localhost:8000` has a colon and no scheme, which is why the slashes are
+/// part of the test.
+fn scheme_len(s: &str) -> Option<usize> {
+    let at = s.find("://")?;
+    let name = &s[..at];
+    let mut chars = name.chars();
+    let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    let rest = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    (starts && rest).then_some(at + 3)
+}
+
+/// The base URL a typed address means; the request goes to
+/// `<base>/audio/transcriptions`. Empty when there is no address in it.
+///
+/// `serverBase` in `src/shared/models.ts` is the same function and is tested
+/// against the same addresses (`scripts/server-addresses.json`): the window
+/// shows what that returns, and the request is sent to what this returns.
+///
+///   * surrounding space is dropped;
+///   * an address with no scheme is `http://` (a server on the local network
+///     rarely has a certificate);
+///   * trailing slashes are dropped;
+///   * a pasted `/audio/transcriptions` is dropped;
+///   * an address with no path gets `/v1`, where these servers keep the API.
+pub fn server_base(address: &str) -> String {
+    let typed = address.trim();
+    if typed.is_empty() {
+        return String::new();
+    }
+    let (scheme, rest) = match scheme_len(typed) {
+        Some(n) => (&typed[..n], &typed[n..]),
+        None => ("http://", typed),
+    };
+    let mut rest = rest.trim_end_matches('/');
+    if let Some(cut) = rest.strip_suffix(TRANSCRIPTIONS_PATH) {
+        rest = cut.trim_end_matches('/');
+    }
+    // Nothing left, or a path with no host in front of it.
+    if rest.is_empty() || rest.starts_with('/') {
+        return String::new();
+    }
+    if rest.contains('/') {
+        format!("{scheme}{rest}")
+    } else {
+        format!("{scheme}{rest}/v1")
+    }
+}
+
+/// An address with the `user:password@` taken out of it.
+///
+/// THE ONLY FORM OF THE ADDRESS THAT MAY REACH A LOG. boot.log is the first
+/// thing anybody attaches to a bug report, and an address typed as
+/// `http://name:password@host` carries a credential in it.
+///
+/// Everything up to the LAST `@` goes, wherever it stands. A password is
+/// allowed to hold almost any character once it is typed by hand — a slash, a
+/// second `@` — and cutting at the first sign of a path would leave the rest of
+/// such a password in the line. An address with an `@` further along than its
+/// host loses that much of itself in the log, which costs nothing.
+pub fn without_userinfo(url: &str) -> String {
+    let start = scheme_len(url).unwrap_or(0);
+    match url[start..].rfind('@') {
+        Some(at) => format!("{}{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+/// The credentials themselves — what `without_userinfo` takes out — so that a
+/// message built from somebody else's words can have them taken out too.
+pub fn userinfo(url: &str) -> &str {
+    let start = scheme_len(url).unwrap_or(0);
+    match url[start..].rfind('@') {
+        Some(at) => &url[start..start + at],
+        None => "",
+    }
+}
+
+/// `host` or `host:port`, for a sentence that has to name the server: no
+/// scheme, no credentials, no path.
+pub fn server_host(base: &str) -> String {
+    let bare = without_userinfo(base);
+    let start = scheme_len(&bare).unwrap_or(0);
+    let end = bare[start..].find(['/', '?', '#']).map_or(bare.len(), |i| start + i);
+    bare[start..end].to_string()
 }
 
 // ─── Public setters ──────────────────────────────────────────────────────────
@@ -965,6 +1118,17 @@ pub fn set_eleven_key(key: &str) {
 
 pub fn clear_eleven_key() {
     upsert_user_env("ELEVENLABS_API_KEY", "");
+}
+
+/// The key for the person's own server. Its address and model name are not
+/// secrets and are ordinary settings; the key is one, so it goes where the
+/// other two keys go.
+pub fn set_server_key(key: &str) {
+    upsert_user_env("SPALEVOICE_SERVER_KEY", key.trim());
+}
+
+pub fn clear_server_key() {
+    upsert_user_env("SPALEVOICE_SERVER_KEY", "");
 }
 
 pub fn set_model(model: &str) {
@@ -1229,6 +1393,8 @@ mod tests {
         assert_eq!(out["language"], json!("sr"));
         assert_eq!(out["hotkeyToggleRecord"], json!(DEFAULT_HOTKEY));
         assert_eq!(out["model"], json!(DEFAULT_MODEL));
+        assert_eq!(out["serverUrl"], json!(""));
+        assert_eq!(out["serverModel"], json!(""));
     }
 
     #[test]
@@ -1302,6 +1468,48 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_can_no_longer_be_reached_is_moved_to_the_default_cloud_model() {
+        for gone in RETIRED_MODELS {
+            // Picked on purpose, and on a current generation: it still cannot
+            // be kept, because nothing answers to that name any more.
+            let raw = json!({ "model": gone, "modelGeneration": MODEL_GENERATION });
+            let out = migrate(&raw);
+            assert_eq!(out["model"], json!(DEFAULT_MODEL), "{gone}");
+            // The transcription client reads the model from the file, so the
+            // move has to reach the file.
+            assert!(needs_write_back(&raw, &out), "{gone} must not stay on disk");
+            assert!(!needs_write_back(&out, &migrate(&out)), "and it is written once");
+        }
+        assert_eq!(RETIRED_MODELS, ["chirp-3", "whisper-large-v3"]);
+    }
+
+    #[test]
+    fn a_model_that_only_looks_like_a_retired_one_is_left_alone() {
+        // The models kept on this computer have names of their own, and so do
+        // the ones OpenAI still answers to.
+        for kept in ["local-large-v3", "local-large-v3-turbo", "whisper-1", "scribe-v2", SERVER_MODEL] {
+            let raw = json!({ "model": kept, "modelGeneration": MODEL_GENERATION });
+            let out = migrate(&raw);
+            assert_eq!(out["model"], json!(kept));
+            assert!(!needs_write_back(&raw, &out), "{kept}");
+        }
+    }
+
+    #[test]
+    fn the_servers_address_and_model_name_are_text_and_start_empty() {
+        let fresh = migrate(&json!({}));
+        assert_eq!(fresh["serverUrl"], json!(""));
+        assert_eq!(fresh["serverModel"], json!(""));
+        let kept = migrate(&json!({ "serverUrl": "http://192.168.1.20:8000/v1", "serverModel": "large-v3" }));
+        assert_eq!(kept["serverUrl"], json!("http://192.168.1.20:8000/v1"));
+        assert_eq!(kept["serverModel"], json!("large-v3"));
+        // A hand-edited file can hold anything.
+        let odd = migrate(&json!({ "serverUrl": 8000, "serverModel": null }));
+        assert_eq!(odd["serverUrl"], json!(""));
+        assert_eq!(odd["serverModel"], json!(""));
+    }
+
+    #[test]
     fn a_model_somebody_picked_on_purpose_is_left_alone_by_the_bump() {
         let out = migrate(&json!({ "model": "whisper-1" }));
         assert_eq!(out["model"], json!("whisper-1"));
@@ -1360,12 +1568,16 @@ mod tests {
         // Shaped like the real thing, so a substring match is a real match.
         const KEY: &str = "sk-proj-A1b2C3d4E5f6G7h8SECRETdoNotShip";
         const ELEVEN: &str = "sk_eleven_9f31c0aSECRET";
-        // Both keys set is the only state in which a leak could happen at all.
+        const SERVER: &str = "sk-server-7c2e41SECRET";
+        // Every key set is the only state in which a leak could happen at all.
         let cfg = public_config_of(
             "gpt-transcribe",
-            !KEY.is_empty(),
-            !ELEVEN.is_empty(),
-            endpoint_of("", Some(KEY)),
+            Has {
+                key: !KEY.is_empty(),
+                eleven_key: !ELEVEN.is_empty(),
+                server: true,
+                server_key: !SERVER.is_empty(),
+            },
             "Control+Alt+K",
             "sr",
             "",
@@ -1374,10 +1586,14 @@ mod tests {
         let wire = serde_json::to_string(&cfg).unwrap_or_default();
         assert!(!wire.contains(KEY), "the OpenAI key must never cross the bridge: {wire}");
         assert!(!wire.contains(ELEVEN), "the ElevenLabs key must never cross the bridge: {wire}");
+        assert!(!wire.contains(SERVER), "the server's key must never cross the bridge: {wire}");
         assert!(!wire.contains("sk-"), "nothing key-shaped may appear at all: {wire}");
         assert!(!wire.contains("sk_"), "nothing key-shaped may appear at all: {wire}");
+        assert!(!wire.contains("://"), "nor the server's address: {wire}");
         assert_eq!(cfg["hasKey"], json!(true), "a boolean is the whole contract");
         assert_eq!(cfg["hasElevenKey"], json!(true));
+        assert_eq!(cfg["hasServer"], json!(true));
+        assert_eq!(cfg["hasServerKey"], json!(true));
     }
 
     #[test]
@@ -1385,36 +1601,45 @@ mod tests {
         // The guard on the test above: a field added here without being listed
         // fails, which is the moment somebody would otherwise widen the snapshot
         // to carry a secret by accident.
+        let has = Has { key: true, ..Has::default() };
         let cfg =
-            public_config_of("gpt-transcribe", true, false, "openai", "Control+Alt+K", "sr", "", crate::transcribe::ApiStatus::Unknown);
+            public_config_of("gpt-transcribe", has, "Control+Alt+K", "sr", "", crate::transcribe::ApiStatus::Unknown);
         let mut keys: Vec<&str> =
             cfg.as_object().map(|m| m.keys().map(|k| k.as_str()).collect()).unwrap_or_default();
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["apiStatus", "hasElevenKey", "hasKey", "hotkey", "lang", "micId", "missingKey", "model", "provider"]
+            vec![
+                "apiStatus", "hasElevenKey", "hasKey", "hasServer", "hasServerKey", "hotkey", "lang",
+                "micId", "missingKey", "model", "provider"
+            ]
         );
     }
 
     #[test]
-    fn the_provider_is_the_vendor_the_model_implies_and_the_endpoint_the_key_implies() {
-        assert_eq!(provider_of("local-small", "openrouter"), "local");
-        assert_eq!(provider_of("scribe-v2", "openrouter"), "elevenlabs");
-        assert_eq!(provider_of("gpt-transcribe", "openrouter"), "openrouter");
-        assert_eq!(provider_of("gpt-transcribe", "openai"), "openai");
-        // An OpenRouter key routes there whatever the base URL says; a base
-        // URL naming it does too, with any key.
-        assert_eq!(endpoint_of("", Some("sk-or-v1-abc")), "openrouter");
-        assert_eq!(endpoint_of("https://api.openai.com/v1", Some("sk-or-v1-abc")), "openrouter");
-        assert_eq!(endpoint_of("https://openrouter.ai/api/v1", Some("sk-proj-x")), "openrouter");
-        assert_eq!(endpoint_of("https://api.openai.com/v1", Some("sk-proj-x")), "openai");
-        assert_eq!(endpoint_of("", None), "openai");
+    fn the_provider_is_the_one_the_model_implies_and_nothing_else_has_a_say() {
+        let said = |model: &str, has: Has| {
+            public_config_of(model, has, "", "sr", "", crate::transcribe::ApiStatus::Unknown)["provider"]
+                .clone()
+        };
+        let everything = Has { key: true, eleven_key: true, server: true, server_key: true };
+        for has in [Has::default(), everything] {
+            assert_eq!(said("local-small", has), json!("local"));
+            assert_eq!(said("scribe-v2", has), json!("elevenlabs"));
+            assert_eq!(said("own-server", has), json!("server"));
+            assert_eq!(said("gpt-transcribe", has), json!("openai"));
+            // A name this build has never heard of is an OpenAI-shaped one.
+            assert_eq!(said("some-other-model", has), json!("openai"));
+        }
     }
 
     #[test]
     fn no_secret_ever_lands_in_the_settings_tree() {
         let wire = serde_json::to_string(&migrate(&json!({}))).unwrap_or_default();
-        for name in ["OPENAI_API_KEY", "ELEVENLABS_API_KEY", "apiKey", "elevenKey", "sk-"] {
+        for name in [
+            "OPENAI_API_KEY", "ELEVENLABS_API_KEY", "SPALEVOICE_SERVER_KEY", "apiKey", "elevenKey",
+            "serverKey", "sk-",
+        ] {
             assert!(!wire.contains(name), "{name} lives in .env only, never in config.json");
         }
     }
@@ -1437,22 +1662,99 @@ mod tests {
         // Both spellings, because the settings list writes one and their API
         // wants the other.
         for m in ["scribe-v2", "scribe_v2", "Scribe-V1"] {
-            assert_eq!(missing_key_for(m, true, false), json!("elevenlabs"), "{m}");
-            assert_eq!(missing_key_for(m, false, true), Value::Null, "{m}");
+            assert_eq!(missing_key_for(m, true, false, true), json!("elevenlabs"), "{m}");
+            assert_eq!(missing_key_for(m, false, true, false), Value::Null, "{m}");
         }
     }
 
     #[test]
     fn a_model_running_on_this_computer_needs_no_key_at_all() {
-        assert_eq!(missing_key_for("local-whisper-small", false, false), Value::Null);
+        assert_eq!(missing_key_for("local-whisper-small", false, false, false), Value::Null);
         assert_eq!(provider_for("local-whisper-small"), "local");
     }
 
     #[test]
     fn everything_else_is_an_openai_shaped_endpoint() {
         assert_eq!(provider_for("gpt-transcribe"), "openai");
-        assert_eq!(missing_key_for("gpt-transcribe", false, true), json!("openai"));
-        assert_eq!(missing_key_for("gpt-transcribe", true, false), Value::Null);
+        assert_eq!(missing_key_for("gpt-transcribe", false, true, true), json!("openai"));
+        assert_eq!(missing_key_for("gpt-transcribe", true, false, false), Value::Null);
+    }
+
+    // ── the person's own server ─────────────────────────────────────────────
+
+    #[test]
+    fn your_own_server_needs_an_address_and_no_key_of_any_vendor() {
+        assert_eq!(provider_for(SERVER_MODEL), "server");
+        assert!(is_server_model(" own-server "));
+        // Every vendor's key set, and still nowhere to send the audio.
+        assert_eq!(missing_key_for(SERVER_MODEL, true, true, false), json!("server"));
+        // An address is all it takes: its own key is optional.
+        assert_eq!(missing_key_for(SERVER_MODEL, false, false, true), Value::Null);
+        // The name the server is asked for never decides the route.
+        for other in ["whisper-1", "own-server-2", "local-own-server", "server"] {
+            assert_ne!(provider_for(other), "server", "{other}");
+        }
+    }
+
+    /// `[typed, base]` pairs, shared with `scripts/test-models.mjs`.
+    fn addresses() -> Vec<(String, String)> {
+        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/server-addresses.json"));
+        let rows: Vec<(String, String)> = serde_json::from_str(text).unwrap_or_default();
+        assert!(rows.len() > 10, "the shared address list did not load");
+        rows
+    }
+
+    #[test]
+    fn a_typed_address_becomes_the_base_url_the_request_is_sent_under() {
+        // The same list `serverBase` in src/shared/models.ts is tested against:
+        // the window shows one and the request is sent to the other.
+        for (typed, base) in addresses() {
+            assert_eq!(server_base(&typed), base, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_address_reads_back_as_itself() {
+        // The window saves the base and this works it out again from what was
+        // saved. A second pass that moved it would send the request elsewhere.
+        for (_, base) in addresses() {
+            assert_eq!(server_base(&base), base, "{base}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_logged_without_the_credentials_typed_into_it() {
+        for (typed, logged) in [
+            ("http://user:secret@stt.example.com:8000/v1", "http://stt.example.com:8000/v1"),
+            ("https://token@stt.example.com/v1", "https://stt.example.com/v1"),
+            ("user:secret@192.168.1.20:8000", "192.168.1.20:8000"),
+            // A password typed by hand can hold anything, and none of it may
+            // be left behind.
+            ("http://user:se/cr@et@stt.example.com/v1", "http://stt.example.com/v1"),
+            ("http://192.168.1.20:8000/v1", "http://192.168.1.20:8000/v1"),
+            ("", ""),
+        ] {
+            let out = without_userinfo(typed);
+            assert_eq!(out, logged, "{typed}");
+            assert!(!out.contains("secret") && !out.contains("token") && !out.contains("cr@et"));
+        }
+    }
+
+    #[test]
+    fn the_credentials_in_an_address_can_be_named_so_they_can_be_removed() {
+        assert_eq!(userinfo("http://user:secret@stt.example.com:8000/v1"), "user:secret");
+        assert_eq!(userinfo("user:se/cr@et@192.168.1.20:8000"), "user:se/cr@et");
+        assert_eq!(userinfo("http://192.168.1.20:8000/v1"), "");
+        assert_eq!(userinfo(""), "");
+    }
+
+    #[test]
+    fn the_server_is_named_by_its_host_and_port_alone() {
+        assert_eq!(server_host("http://192.168.1.20:8000/v1"), "192.168.1.20:8000");
+        assert_eq!(server_host("https://stt.example.com/openai/v1"), "stt.example.com");
+        assert_eq!(server_host("http://user:secret@stt.example.com:8000/v1"), "stt.example.com:8000");
+        assert_eq!(server_host("http://[::1]:8000/v1"), "[::1]:8000");
+        assert_eq!(server_host(""), "");
     }
 
     // ── the JavaScript that had to come across ──────────────────────────────

@@ -24,9 +24,8 @@
 //! Every provider reply that carries a `usage` block is added up here and kept
 //! in `<userData>/usage.json`. Cost is only ever the figure the PROVIDER
 //! reported: we never estimate from a price table, because a wrong number shown
-//! confidently is worse than no number. OpenRouter reports cost on every call;
-//! OpenAI direct does not, so on that path the counter tracks volume and leaves
-//! cost at zero.
+//! confidently is worse than no number. OpenAI and ElevenLabs report none, so
+//! for them the counter tracks volume and leaves cost at zero.
 //!
 //! Writes are debounced — a dictation session fires one call per utterance and
 //! this must never sit in that path.

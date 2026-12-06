@@ -49,7 +49,8 @@ const MOCK = `
   const noop = () => {};
   const off  = () => noop;
   const settings = {
-    model: 'gpt-transcribe', language: 'sr-en', micId: '', recordingMode: 'toggle',
+    model: 'gpt-transcribe', serverUrl: '', serverModel: '',
+    language: 'sr-en', micId: '', recordingMode: 'toggle',
     removeFillers: true, autoPunctuation: true, autoStopSeconds: 0,
     customVocabulary: '', contextCarryover: true, noiseSuppression: 'off', micSensitivity: 'medium',
     cloudEnabled: true, cloudAlwaysOnTop: true, cloudAutoHide: false, cloudSize: 1,
@@ -66,19 +67,30 @@ const MOCK = `
   // ?keys=none|openai|eleven|both — which API keys are saved (default openai).
   // Saving or removing one in the window flips it, so the model page can be
   // driven through "paste a key, and it becomes the model in use".
+  // ?server=<address> — your own server already has an address (default none);
+  // ?serverKey=1 — and a key. Saving them in the window does the same.
   const keys = {
     openai: !['none', 'eleven'].includes(qs.get('keys') || 'openai'),
     eleven: ['eleven', 'both'].includes(qs.get('keys') || ''),
+    server: !!qs.get('serverKey'),
   };
+  if (qs.get('server')) settings.serverUrl = qs.get('server');
+  if (qs.get('serverModel')) settings.serverModel = qs.get('serverModel');
   const config = () => {
     const local = settings.model.startsWith('local-');
     const eleven = /^scribe/.test(settings.model);
+    const server = settings.model === 'own-server';
+    const hasServer = !!settings.serverUrl;
     return {
       apiStatus: qs.get('apiStatus') || 'unknown',
-      provider: local ? 'local' : eleven ? 'elevenlabs' : 'openai',
+      provider: local ? 'local' : server ? 'server' : eleven ? 'elevenlabs' : 'openai',
       hasKey: keys.openai, hasElevenKey: keys.eleven,
-      missingKey: local ? null : eleven ? (keys.eleven ? null : 'elevenlabs') : (keys.openai ? null : 'openai'),
-      keyHint: 'sk-or-…9f2c', baseUrl: 'https://openrouter.ai/api/v1', model: settings.model,
+      hasServer, hasServerKey: keys.server,
+      missingKey: local ? null
+        : server ? (hasServer ? null : 'server')
+        : eleven ? (keys.eleven ? null : 'elevenlabs')
+        : (keys.openai ? null : 'openai'),
+      model: settings.model,
     };
   };
   // ?models=fresh (nothing installed) | ready (engine + small) | busy (downloading)
@@ -165,6 +177,8 @@ const MOCK = `
     clearKey: async () => { keys.openai = false; return { ok: true }; },
     setElevenKey: async () => { keys.eleven = true; return { ok: true }; },
     clearElevenKey: async () => { keys.eleven = false; return { ok: true }; },
+    setServerKey: async () => { keys.server = true; return { ok: true }; },
+    clearServerKey: async () => { keys.server = false; return { ok: true }; },
     usageGet: async () => ({ since: Date.now() - 3 * 86400_000, segments: 41, seconds: 618, cost: 0.062, chars: 9120 }),
     listDisplays: async () => ([
       { id: 1, label: '27M2N3500FQ', primary: true, internal: false, bounds: { x: 0, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },

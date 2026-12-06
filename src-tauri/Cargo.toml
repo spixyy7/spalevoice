@@ -30,9 +30,9 @@ serde = { version = "1", features = ["derive"] }
 # order, an endless diff in a file somebody may be hand-editing.
 serde_json = { version = "1", features = ["preserve_order"] }
 
-# Every network call the main process makes: transcription (OpenAI, OpenRouter,
-# ElevenLabs) and the local model downloads. rustls so there is no OpenSSL to
-# ship.
+# Every network call the main process makes: transcription (OpenAI, ElevenLabs,
+# a server of your own) and the local model downloads. rustls so there is no
+# OpenSSL to ship.
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 
 sha2 = "0.11"

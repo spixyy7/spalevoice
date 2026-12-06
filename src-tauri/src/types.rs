@@ -95,8 +95,8 @@ pub enum DictationLang {
     Zh,
 }
 
-/// What the provider says a call cost, when it reports it. OpenRouter always
-/// does; OpenAI direct does not.
+/// What the provider says a call cost, when it reports it. Most report no cost
+/// at all, and then both fields are absent.
 ///
 /// The inline object on `TranscribeResult.usage`, and the argument
 /// `recordUsage()` takes — the same shape on purpose, so a provider reply can be
@@ -185,25 +185,33 @@ pub enum ModelProvider {
     /// Never leaves the machine. No key, no request, no cost.
     #[serde(rename = "local")]
     Local,
-    /// A separate vendor with a separate key, not reachable through OpenRouter,
-    /// selected by the MODEL rather than the base URL.
+    /// A separate vendor with a separate key, selected by the MODEL rather
+    /// than the base URL.
     #[serde(rename = "elevenlabs")]
     ElevenLabs,
+    /// The person's own server, at the address they entered. It speaks OpenAI's
+    /// transcription API; a key is optional.
+    #[serde(rename = "server")]
+    Server,
     /// OpenAI, or anything OpenAI-compatible at `OPENAI_BASE_URL`.
     #[serde(rename = "openai")]
     OpenAi,
 }
 
-/// Which key a copy is still missing before the selected model could run.
+/// What a copy is still missing before the selected model could run.
 ///
-/// The TypeScript type is `'openai' | 'elevenlabs' | null`, so it is always
-/// `Option<MissingKey>` on a payload — and `None` writes `null`, never nothing.
+/// The TypeScript type is `'openai' | 'elevenlabs' | 'server' | null`, so it is
+/// always `Option<MissingKey>` on a payload — and `None` writes `null`, never
+/// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MissingKey {
     #[serde(rename = "openai")]
     OpenAi,
     #[serde(rename = "elevenlabs")]
     ElevenLabs,
+    /// Not a key: the person's own server has no address yet.
+    #[serde(rename = "server")]
+    Server,
 }
 
 /// Public, secret-free config snapshot the renderer is allowed to see. The raw
@@ -213,9 +221,13 @@ pub enum MissingKey {
 pub struct PublicConfig {
     pub has_key: bool,
     /// ElevenLabs is a separate vendor with a separate key — a Scribe model is
-    /// unusable without it even when the OpenAI/OpenRouter key is set.
+    /// unusable without it even when the OpenAI key is set.
     pub has_eleven_key: bool,
-    /// Which key the SELECTED model still needs, or null when it can run.
+    /// The person's own server has an address. The address itself is a setting.
+    pub has_server: bool,
+    /// A key is saved for that server. Optional.
+    pub has_server_key: bool,
+    /// What the SELECTED model still needs, or null when it can run.
     ///
     /// The engine has to ask this rather than work it out from `hasKey`, which
     /// is what it used to do: it refused to open the microphone without an
@@ -556,6 +568,10 @@ pub struct DisplayInfo {
 pub struct UserSettings {
     // ── Voice input ──
     pub model: String,
+    /// The person's own server: its address, and the model name it is asked
+    /// for. Used only while the model is `own-server`.
+    pub server_url: String,
+    pub server_model: String,
     pub language: DictationLang,
     pub mic_id: String,
     pub recording_mode: RecordingMode,
@@ -693,6 +709,8 @@ impl Default for UserSettings {
         UserSettings {
             // Voice input
             model: DEFAULT_MODEL.to_string(),
+            server_url: String::new(),
+            server_model: String::new(),
             language: DictationLang::Sr,
             mic_id: String::new(),
             recording_mode: RecordingMode::Toggle,
@@ -787,6 +805,8 @@ impl<'de> Deserialize<'de> for UserSettings {
         let mut s = UserSettings::default();
 
         take(&mut raw, "model", &mut s.model);
+        take(&mut raw, "serverUrl", &mut s.server_url);
+        take(&mut raw, "serverModel", &mut s.server_model);
         // Not `take`: a language that is not one of the four is auto-detect, not
         // the default. `migrate()`'s VALID_LANGS clamp lands on 'sr-en', and it
         // has to happen here — by the time the value is typed, the string that
@@ -972,6 +992,8 @@ mod tests {
     /// catches all of it.
     const A_FULLY_SET_CONFIG: &str = r#"{
       "model": "local-small",
+      "serverUrl": "http://192.168.1.20:8000/v1",
+      "serverModel": "large-v3",
       "language": "zh",
       "micId": "mic-1",
       "recordingMode": "hold",
@@ -1157,6 +1179,8 @@ mod tests {
         let cfg = PublicConfig {
             has_key: true,
             has_eleven_key: false,
+            has_server: false,
+            has_server_key: false,
             missing_key: None,
             model: "local-small".into(),
             hotkey: DEFAULT_HOTKEY.into(),
@@ -1308,7 +1332,9 @@ mod tests {
         assert_eq!(json(&DictationLang::SrEn), "\"sr-en\"");
         assert_eq!(json(&MissingKey::ElevenLabs), "\"elevenlabs\"");
         assert_eq!(json(&MissingKey::OpenAi), "\"openai\"");
+        assert_eq!(json(&MissingKey::Server), "\"server\"");
         assert_eq!(json(&ModelProvider::Local), "\"local\"");
+        assert_eq!(json(&ModelProvider::Server), "\"server\"");
         assert_eq!(json(&VoiceBubbleState::Processing), "\"processing\"");
     }
 }

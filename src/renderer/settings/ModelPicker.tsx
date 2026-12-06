@@ -1,9 +1,9 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { Disclosure, Row, Segmented, useSearchQuery } from './controls';
-import type { DictationLang, LocalModelInfo, PublicConfig, ScanStatus, SystemCheck } from '../../shared/types';
+import type { DictationLang, LocalModelInfo, PublicConfig, ScanStatus, SystemCheck, UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
-import { isLocalModel, providerFor } from '../../shared/models';
+import { isLocalModel, isServerModel, providerFor, serverBase, SERVER_DEFAULT_MODEL, SERVER_MODEL } from '../../shared/models';
 
 // ─── Choosing a model ────────────────────────────────────────────────────────
 // The page used to be three stacked groups: a dropdown of cloud models, two
@@ -22,8 +22,10 @@ import { isLocalModel, providerFor } from '../../shared/models';
 /** Cloud models, in accuracy order. Only models that actually cover Serbian
  *  are offered — a few that top the English leaderboards (Microsoft
  *  MAI-Transcribe, Deepgram Nova-3) don't list Serbian at all, so picking one
- *  would be a downgrade here, not an upgrade. Bare names; the transcription
- *  client maps them to the provider's own slug.
+ *  would be a downgrade here, not an upgrade.
+ *
+ *  The person's own server is not in this list: it is one row with a name of
+ *  its own in every language, and it is drawn after these.
  *
  *  The names stay as the provider writes them in every language. The line under
  *  each one is a sentence, and lives in the catalogue as
@@ -32,8 +34,6 @@ export const CLOUD_MODELS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'gpt-transcribe', label: 'GPT Transcribe' },
   { value: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' },
   { value: 'gpt-4o-mini-transcribe', label: 'GPT-4o Mini Transcribe' },
-  { value: 'whisper-large-v3', label: 'Whisper Large v3' },
-  { value: 'chirp-3', label: 'Google Chirp 3' },
   { value: 'scribe-v2', label: 'ElevenLabs Scribe v2' },
 ];
 export const DEFAULT_MODEL: string = CLOUD_MODELS[0].value;
@@ -62,7 +62,23 @@ export function modelReady(value: string, models: LocalModelInfo[] | null, cfg: 
     const m = models?.find((x) => `local-${x.id}` === value);
     return !!m && localReady(m, !!models?.some((x) => x.id === ENGINE_ID && x.installed));
   }
-  return providerFor(value) === 'elevenlabs' ? !!cfg?.hasElevenKey : !!cfg?.hasKey;
+  switch (providerFor(value)) {
+    case 'elevenlabs': return !!cfg?.hasElevenKey;
+    // An address is all a server of one's own needs. Its key is optional.
+    case 'server': return !!cfg?.hasServer;
+    default: return !!cfg?.hasKey;
+  }
+}
+
+/** The catalogue key for what the provider last said about `model`. The
+ *  sentences were written about a vendor's API key, and two of them are wrong
+ *  for a server of one's own: nothing has been asked yet is not "API key
+ *  saved" when no key is needed, and a 401 is the server refusing whatever key
+ *  it was or was not sent. */
+export function apiStatusKey(model: string, status: string): string {
+  return isServerModel(model) && (status === 'unknown' || status === 'invalid_key')
+    ? `settings.api.server.${status}`
+    : `settings.api.${status}`;
 }
 
 /** The one to take if you do not want to read eight descriptions. It repeats
@@ -89,18 +105,28 @@ export const ModelPicker: React.FC<{
   picked: string | null;
   onPick: (value: string) => void;
   cfg: PublicConfig | null;
+  /** The person's own server, as saved: its address and the model name it is
+   *  asked for. Ordinary settings — only its key is a secret. */
+  serverUrl: string;
+  serverModel: string;
+  /** Save those two. Answers false when it could not, having said so itself. */
+  onServer: (p: Pick<UserSettings, 'serverUrl' | 'serverModel'>) => Promise<boolean>;
   models: LocalModelInfo[] | null;
   sys: SystemCheck | null;
   scan: ScanStatus | null;
   onScan: () => void;
   refreshConfig: () => Promise<void>;
   flash: (kind: 'ok' | 'err', msg: string) => void;
-}> = ({ lang, dictationLang, inUse, picked, onPick, cfg, models, sys, scan, onScan, refreshConfig, flash }) => {
+}> = ({ lang, dictationLang, inUse, picked, onPick, cfg, serverUrl, serverModel, onServer, models, sys, scan, onScan, refreshConfig, flash }) => {
   const q = useSearchQuery();
   const [tab, setTab] = useState<Where | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [editKey, setEditKey] = useState(false);
+  // What is being typed for the server, or null while the field still shows
+  // what is saved.
+  const [addressDraft, setAddressDraft] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   /** Downloads the person stopped themselves, by id. */
   const cancelled = useRef(new Set<string>());
@@ -128,6 +154,8 @@ export const ModelPicker: React.FC<{
     setKeyDraft('');
     setShowKey(false);
     setEditKey(false);
+    setAddressDraft(null);
+    setNameDraft(null);
     onPick(value);
   };
 
@@ -182,6 +210,42 @@ export const ModelPicker: React.FC<{
       setEditKey(false);
       await refreshConfig();
       flash('ok', t(lang, vendor === 'elevenlabs' ? 'settings.toast.cleared.eleven' : 'settings.toast.removed.key'));
+    } catch { flash('err', t(lang, 'settings.toast.failed.clear')); }
+  }, [refreshConfig, flash, lang]);
+
+  // The server's three fields are saved together: an address without the model
+  // name it goes with would send the next sentence asking for the wrong thing.
+  const address = addressDraft ?? serverUrl;
+  const serverName = nameDraft ?? serverModel;
+  // Compared as typed, not as the address it would become: something that is
+  // no address at all still has to reach Save, which is what says so.
+  const serverDirty = address.trim() !== serverUrl || serverBase(address) !== serverUrl
+    || serverName.trim() !== serverModel || !!keyDraft.trim();
+
+  const saveServer = useCallback(async () => {
+    const base = serverBase(address);
+    // Something was typed and there is no address in it. Saving that would
+    // quietly remove the address that is there now.
+    if (address.trim() && !base) { flash('err', t(lang, 'models.server.bad')); return; }
+    try {
+      if (!(await onServer({ serverUrl: base, serverModel: serverName.trim() }))) return;
+      const k = keyDraft.trim();
+      if (k) await window.spaleVoice.setServerKey(k);
+      setAddressDraft(null);
+      setNameDraft(null);
+      setKeyDraft('');
+      setShowKey(false);
+      await refreshConfig();
+      flash('ok', t(lang, 'settings.toast.saved.server'));
+    } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
+  }, [address, serverName, keyDraft, onServer, refreshConfig, flash, lang]);
+
+  const removeServerKey = useCallback(async () => {
+    try {
+      await window.spaleVoice.clearServerKey();
+      setKeyDraft('');
+      await refreshConfig();
+      flash('ok', t(lang, 'settings.toast.removed.key'));
     } catch { flash('err', t(lang, 'settings.toast.failed.clear')); }
   }, [refreshConfig, flash, lang]);
 
@@ -401,7 +465,7 @@ export const ModelPicker: React.FC<{
       value: c.value,
       name: c.label,
       note: t(lang, `settings.model.hint.${c.value}`),
-      meta: vendor === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI / OpenRouter',
+      meta: vendor === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI',
       state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
         : fault ? t(lang, 'settings.api.chip')
         : has ? t(lang, 'models.state.key')
@@ -409,6 +473,103 @@ export const ModelPicker: React.FC<{
       stateKind: using && has && !fault ? 'ok' : using ? 'fault' : undefined,
       panel,
       recommended: recommendedFor(dictationLang, 'cloud', locals) === c.value,
+    });
+  };
+
+  // ── Your own server ──
+  // One row, last in the cloud list. It is not a model but a place: what it
+  // needs is an address, and the name of the model there and a key are asked
+  // for in the same panel because they belong to that address.
+  const serverRow = () => {
+    const has = !!cfg?.hasServer;
+    const using = inUse === SERVER_MODEL;
+    const status = using && cfg?.model === SERVER_MODEL ? (cfg.apiStatus ?? 'unknown') : 'unknown';
+    const fault = has && !['unknown', 'working', 'key_valid'].includes(status);
+    const said = t(lang, apiStatusKey(SERVER_MODEL, status));
+    const onEnter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && serverDirty) void saveServer(); };
+
+    const fields = (
+      <div className="sv-mp-server">
+        <div className="sv-mp-fields">
+          <label className="sv-mp-field-label" htmlFor="sv-server-address">{t(lang, 'models.server.address')}</label>
+          <input
+            id="sv-server-address"
+            type="text"
+            className="sv-input sv-input-mono"
+            placeholder="http://192.168.1.20:8000/v1"
+            spellCheck={false}
+            autoComplete="off"
+            value={address}
+            onChange={(e) => setAddressDraft(e.target.value)}
+            onKeyDown={onEnter}
+          />
+          <label className="sv-mp-field-label" htmlFor="sv-server-model">{t(lang, 'models.server.model')}</label>
+          <input
+            id="sv-server-model"
+            type="text"
+            className="sv-input sv-input-mono"
+            placeholder={SERVER_DEFAULT_MODEL}
+            spellCheck={false}
+            autoComplete="off"
+            value={serverName}
+            onChange={(e) => setNameDraft(e.target.value)}
+            onKeyDown={onEnter}
+          />
+          <label className="sv-mp-field-label" htmlFor="sv-server-key">{t(lang, 'models.server.key')}</label>
+          <div className="sv-keyinput">
+            <input
+              id="sv-server-key"
+              type={showKey ? 'text' : 'password'}
+              className="sv-input sv-input-mono"
+              placeholder={t(lang, cfg?.hasServerKey ? 'models.state.key' : 'models.server.key.optional')}
+              autoComplete="off"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              onKeyDown={onEnter}
+            />
+            <button className="sv-eye" type="button" onClick={() => setShowKey((v) => !v)} aria-label={t(lang, showKey ? 'settings.key.hide' : 'settings.key.show')}>
+              {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          </div>
+        </div>
+        <div className="sv-btnrow">
+          <button className="sv-btn solid" onClick={() => void saveServer()} disabled={!serverDirty}>{t(lang, 'action.save')}</button>
+          {cfg?.hasServerKey && (
+            <button className="sv-btn danger" onClick={() => void removeServerKey()}>{t(lang, 'models.key.remove')}</button>
+          )}
+        </div>
+      </div>
+    );
+
+    const panel = !has
+      ? steps(
+        { title: t(lang, 'models.server.step'), note: t(lang, 'models.server.step.note'), below: fields },
+        t(lang, 'models.step.ready.note.server'),
+      )
+      : (
+        <div className="sv-mp-panel">
+          <div className={`sv-mp-done${fault ? ' fault' : ''}`}>
+            {fault ? <AlertTriangle size={14} /> : <Check size={14} className="sv-mp-ok" />}
+            <span className="sv-mp-done-text">
+              {fault ? `${said}.` : t(lang, 'models.ready.cloud', { status: said })}
+            </span>
+          </div>
+          {fields}
+        </div>
+      );
+
+    return row({
+      value: SERVER_MODEL,
+      name: t(lang, 'models.server.name'),
+      note: t(lang, 'models.server.note'),
+      meta: t(lang, 'models.server.meta'),
+      state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
+        : fault ? t(lang, 'settings.api.chip')
+        : has ? t(lang, 'models.state.address')
+        : t(lang, 'models.state.needs.address'),
+      stateKind: using && has && !fault ? 'ok' : using ? 'fault' : undefined,
+      panel,
+      recommended: false,
     });
   };
 
@@ -423,9 +584,10 @@ export const ModelPicker: React.FC<{
   };
   const localHits = q ? locals.filter((m) => hit(m.name, noteFor(m), m.id, 'local')) : locals;
   const cloudHits = q ? CLOUD_MODELS.filter((c) => hit(c.label, c.value, t(lang, `settings.model.hint.${c.value}`), 'cloud')) : CLOUD_MODELS;
-  const noneNamed = !!q && localHits.length === 0 && cloudHits.length === 0;
+  const serverHit = !q || hit(t(lang, 'models.server.name'), t(lang, 'models.server.meta'), t(lang, 'models.server.note'), SERVER_MODEL, 'cloud server self-hosted');
+  const noneNamed = !!q && localHits.length === 0 && cloudHits.length === 0 && !serverHit;
   const showLocal = q ? (noneNamed || localHits.length > 0) : where === 'local';
-  const showCloud = q ? (noneNamed || cloudHits.length > 0) : where === 'cloud';
+  const showCloud = q ? (noneNamed || cloudHits.length > 0 || serverHit) : where === 'cloud';
   const localList = noneNamed ? locals : localHits;
   const cloudList = noneNamed ? CLOUD_MODELS : cloudHits;
 
@@ -457,7 +619,10 @@ export const ModelPicker: React.FC<{
       {showCloud && (
         <>
           {q && <h3 className="sv-mp-group">{t(lang, 'models.tab.cloud')}</h3>}
-          <div className="sv-mp-list" role="radiogroup" aria-label={t(lang, 'models.tab.cloud')}>{cloudList.map(cloudRow)}</div>
+          <div className="sv-mp-list" role="radiogroup" aria-label={t(lang, 'models.tab.cloud')}>
+            {cloudList.map(cloudRow)}
+            {(noneNamed || serverHit) && serverRow()}
+          </div>
         </>
       )}
 

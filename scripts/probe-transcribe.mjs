@@ -61,20 +61,13 @@ function makeWavBase64(seconds = 1) {
 // Lowest precedence first, so later files win — mirrors config.ts.
 const env = { ...process.env, ...parseEnv(path.join(ROOT, '.env')), ...parseEnv(path.join(userDataDir(), '.env')) };
 const key = env.OPENAI_API_KEY;
-const rawBase = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
-// A sk-or- key forces OpenRouter, exactly as the app does.
-const baseUrl = (key?.startsWith('sk-or-') && !/openrouter\.ai/i.test(rawBase))
-  ? 'https://openrouter.ai/api/v1'
-  : rawBase;
-const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
-let model = env.SPALEVOICE_MODEL || 'gpt-transcribe';
-if (isOpenRouter && !model.includes('/')) model = `openai/${model}`;
+const baseUrl = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+const model = env.SPALEVOICE_MODEL || 'gpt-transcribe';
 
 if (!key || key === 'sk-...') {
   console.error('✗ No OPENAI_API_KEY in .env — set it first.');
   process.exit(1);
 }
-console.log(`Provider : ${isOpenRouter ? 'OpenRouter' : 'OpenAI'}`);
 console.log(`Base URL : ${baseUrl}`);
 console.log(`Model    : ${model}`);
 console.log(`Key      : ${key.slice(0, 6)}…${key.slice(-4)}`);
@@ -83,26 +76,12 @@ console.log('Sending 1s probe WAV …\n');
 const wav = makeWavBase64(1);
 const url = `${baseUrl}/audio/transcriptions`;
 
-let res;
-if (isOpenRouter) {
-  res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://github.com/spixyy7/spalevoice',
-      'X-Title': 'SpaleVoice',
-    },
-    body: JSON.stringify({ model, input_audio: { data: wav, format: 'wav' } }),
-  });
-} else {
-  const form = new FormData();
-  form.append('model', model);
-  form.append('response_format', 'json');
-  form.append('temperature', '0');
-  form.append('file', new Blob([Buffer.from(wav, 'base64')], { type: 'audio/wav' }), 'speech.wav');
-  res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
-}
+const form = new FormData();
+form.append('model', model);
+form.append('response_format', 'json');
+form.append('temperature', '0');
+form.append('file', new Blob([Buffer.from(wav, 'base64')], { type: 'audio/wav' }), 'speech.wav');
+const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
 
 const text = await res.text();
 let body; try { body = JSON.parse(text); } catch { body = text; }

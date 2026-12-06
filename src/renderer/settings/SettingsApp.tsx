@@ -16,12 +16,12 @@ import type {
   SystemCheck, LocalModelInfo, ScanStatus,
 } from '../../shared/types';
 import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
-import { isLocalModel } from '../../shared/models';
+import { isLocalModel, isServerModel } from '../../shared/models';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
 } from '../../shared/hotkeys';
 import './settings.css';
-import { ModelPicker, CLOUD_MODELS, DEFAULT_MODEL, ENGINE_ID, modelReady } from './ModelPicker';
+import { ModelPicker, CLOUD_MODELS, DEFAULT_MODEL, ENGINE_ID, apiStatusKey, modelReady } from './ModelPicker';
 
 // ─── First paint ─────────────────────────────────────────────────────────────
 // The window is created before React exists, so main sends the resolved theme in
@@ -620,7 +620,9 @@ export const SettingsApp: React.FC = () => {
   }, [persistedVocab]);
 
   // ── Patch helper: optimistic local update + persist ──
-  const patch = useCallback(async (p: Partial<UserSettings>) => {
+  // Answers whether it was saved, for the one caller that has more to do
+  // afterwards; the failure itself is already on screen by then.
+  const patch = useCallback(async (p: Partial<UserSettings>): Promise<boolean> => {
     setSettings((prev) => (prev ? { ...prev, ...p } : prev));
     try {
       const next = await window.spaleVoice.patchSettings(p);
@@ -631,8 +633,10 @@ export const SettingsApp: React.FC = () => {
       if ('model' in p) {
         try { setCfg(await window.spaleVoice.getConfig()); } catch { /* noop */ }
       }
+      return true;
     } catch {
       flash('err', t(uiLang, 'settings.toast.failed.save'));
+      return false;
     }
   }, [flash, uiLang]);
 
@@ -706,7 +710,7 @@ export const SettingsApp: React.FC = () => {
   const modelInfo = CLOUD_MODELS.find((m) => m.value === modelName);
   const apiStatus = cfg?.model === modelName ? (cfg.apiStatus ?? 'unknown') : 'unknown';
   const apiFault = !['unknown', 'working', 'key_valid'].includes(apiStatus) && !isLocalModel(modelName);
-  const apiStatusText = t(uiLang, `settings.api.${apiStatus}`);
+  const apiStatusText = t(uiLang, apiStatusKey(modelName, apiStatus));
 
   /** A model on this computer is unusable without the program that runs it, and
    *  the two are downloaded separately. Nothing may select one until both are
@@ -744,7 +748,12 @@ export const SettingsApp: React.FC = () => {
   // ElevenLabs key two sections further down the same window.
   const missingKey = cfg?.missingKey !== undefined ? cfg.missingKey : (cfg?.hasKey ? null : 'openai');
   const chip = missingKey
-    ? { cls: 'fault', text: t(uiLang, missingKey === 'elevenlabs' ? 'settings.chip.noscribekey' : 'settings.chip.nokey') }
+    ? {
+      cls: 'fault',
+      text: t(uiLang, missingKey === 'elevenlabs' ? 'settings.chip.noscribekey'
+        : missingKey === 'server' ? 'settings.chip.noserver'
+        : 'settings.chip.nokey'),
+    }
     : apiFault
       ? { cls: 'fault', text: t(uiLang, 'settings.api.chip') }
     : s.paused
@@ -772,6 +781,7 @@ export const SettingsApp: React.FC = () => {
   const localRow = local ? models?.find((m) => `local-${m.id}` === modelName) : undefined;
   const modelLabel = local
     ? (localRow?.name ?? modelName.slice('local-'.length))
+    : isServerModel(modelName) ? t(uiLang, 'models.server.name')
     : (modelInfo?.label ?? modelName);
   let sourceFault = false;
   let sourceLine: string;
@@ -783,7 +793,8 @@ export const SettingsApp: React.FC = () => {
     else if (localRow && !engineReady && localRow.engine !== 'sherpa') { sourceFault = true; sourceLine = t(uiLang, 'settings.source.engine.missing', { model: localRow.name }); }
     else sourceLine = t(uiLang, 'settings.source.local.ready', { model: modelLabel });
   } else if (missingKey) {
-    sourceFault = true; sourceLine = t(uiLang, 'settings.source.nokey', { model: modelLabel });
+    sourceFault = true;
+    sourceLine = t(uiLang, missingKey === 'server' ? 'settings.source.noserver' : 'settings.source.nokey', { model: modelLabel });
   } else {
     sourceFault = apiFault;
     sourceLine = t(uiLang, 'settings.source.cloud.ready', { model: modelLabel, status: apiStatusText });
@@ -796,8 +807,9 @@ export const SettingsApp: React.FC = () => {
   // stops everything as surely as a missing key does. It used to fall through
   // to "Ready", and the first sentence found out otherwise.
   const localFault = local && sourceFault;
-  const hero: 'nokey' | 'nolocal' | 'fault' | 'paused' | 'listening' | 'working' | 'ready' = missingKey
-    ? 'nokey'
+  const hero: 'nokey' | 'noserver' | 'nolocal' | 'fault' | 'paused' | 'listening' | 'working' | 'ready' = missingKey
+    // A server of one's own is missing an address, not a key.
+    ? (missingKey === 'server' ? 'noserver' : 'nokey')
     : localFault ? 'nolocal'
     : apiFault ? 'fault'
     : s.paused ? 'paused'
@@ -901,9 +913,9 @@ export const SettingsApp: React.FC = () => {
                 <h2 className="sv-hero-title">{t(uiLang, `home.${hero}`)}</h2>
                 <p className="sv-hero-sub">{withCombo(heroSub, combo)}</p>
               </div>
-              {hero === 'nokey' || hero === 'nolocal' || hero === 'fault' ? (
+              {hero === 'nokey' || hero === 'noserver' || hero === 'nolocal' || hero === 'fault' ? (
                 <button className="sv-talk" onClick={() => goTo('models')}>
-                  {hero === 'nolocal' ? <Boxes size={15} aria-hidden="true" /> : <KeyRound size={15} aria-hidden="true" />}
+                  {hero === 'nolocal' || isServerModel(modelName) ? <Boxes size={15} aria-hidden="true" /> : <KeyRound size={15} aria-hidden="true" />}
                   {' '}{t(uiLang, 'home.fix')}
                 </button>
               ) : hero === 'paused' ? (
@@ -1173,9 +1185,10 @@ export const SettingsApp: React.FC = () => {
             </span>
           )}
           keywords={[
-            'model transcription cloud local offline whisper parakeet cohere download api key openai openrouter',
-            'elevenlabs scribe gpt credentials token privacy prepis kljuc ključ lokalno preuzmi privatnost oblak',
-            '模型 本地 云端 密钥 下载',
+            'model transcription cloud local offline whisper parakeet cohere download api key openai',
+            'own server self-hosted address url endpoint openai-compatible',
+            'elevenlabs scribe gpt credentials token privacy prepis kljuc ključ lokalno preuzmi privatnost oblak adresa',
+            '模型 本地 云端 密钥 下载 服务器 地址',
             ...CLOUD_MODELS.map((m) => m.label),
             ...(models ?? []).map((m) => m.name),
           ].join(' ')}
@@ -1187,6 +1200,9 @@ export const SettingsApp: React.FC = () => {
             picked={pickedModel}
             onPick={setPickedModel}
             cfg={cfg}
+            serverUrl={s.serverUrl ?? ''}
+            serverModel={s.serverModel ?? ''}
+            onServer={patch}
             models={models}
             sys={sys}
             scan={scan}

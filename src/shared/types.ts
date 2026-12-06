@@ -1,7 +1,7 @@
 // ─── Shared types ────────────────────────────────────────────────────────────
 
 import type { UiLang } from './i18n';
-import type { MissingKey } from './models';
+import type { MissingKey, ModelProvider } from './models';
 export type { UiLang } from './i18n';
 export type { MissingKey, ModelProvider } from './models';
 
@@ -16,8 +16,8 @@ export type DictationLang = 'sr-en' | 'en' | 'sr' | 'zh';
 export interface TranscribeResult {
   text: string;
   error?: string;
-  /** What the provider says this call cost, when it reports it. OpenRouter always
-   *  does; OpenAI direct does not. */
+  /** What the provider says this call cost, when it reports it. Most report no
+   *  cost at all, and then there is none here either. */
   usage?: { seconds?: number; cost?: number };
 }
 
@@ -57,9 +57,16 @@ export interface PublicConfig {
   apiStatus?: 'unknown' | 'key_valid' | 'check_unavailable' | 'working' | 'invalid_key' | 'quota_exceeded' | 'rate_limited'
     | 'access_denied' | 'network_error' | 'service_error' | 'request_error';
   /** ElevenLabs is a separate vendor with a separate key — a Scribe model is
-   *  unusable without it even when the OpenAI/OpenRouter key is set. */
+   *  unusable without it even when the OpenAI key is set. */
   hasElevenKey: boolean;
-  /** Which key the SELECTED model still needs, or null when it can run.
+  /** The person's own server has an address. The address itself is a setting
+   *  (`serverUrl`); this is only whether there is one to send to. */
+  hasServer: boolean;
+  /** A key is saved for that server. Optional: most servers on a local network
+   *  ask for none. */
+  hasServerKey: boolean;
+  /** What the SELECTED model still needs, or null when it can run: a vendor's
+   *  key, or — `'server'` — an address for the person's own server.
    *
    *  The engine has to ask this rather than work it out from `hasKey`, which is
    *  what it used to do: it refused to open the microphone without an OpenAI
@@ -69,11 +76,8 @@ export interface PublicConfig {
    *  else has to guess. */
   missingKey: MissingKey;
   model: string;
-  /** Where the audio for the selected model actually goes. Decided by main,
-   *  the only side that can see the key prefix and the base URL: an `sk-or-`
-   *  key is OpenRouter whatever the URL says. The panel prints this word and
-   *  never works it out on its own. */
-  provider: 'local' | 'elevenlabs' | 'openrouter' | 'openai';
+  /** Where the audio for the selected model goes, in one word. */
+  provider: ModelProvider;
   hotkey: string;
   lang: DictationLang;
   micId: string;
@@ -224,6 +228,12 @@ export interface DisplayInfo {
 export interface UserSettings {
   // ── Voice input ──
   model: string;
+  /** Your own server: where it is, as typed in Settings → Models. Used only
+   *  while the model is `own-server`. Its key, when it has one, is a secret and
+   *  lives in .env, not here. */
+  serverUrl: string;
+  /** The model name that server is asked for. Empty means `whisper-1`. */
+  serverModel: string;
   language: DictationLang;
   micId: string;
   recordingMode: RecordingMode;
@@ -390,6 +400,10 @@ export interface SpaleVoiceApi {
   getSettings: () => Promise<UserSettings>;
   setElevenKey: (key: string) => Promise<{ ok: boolean }>;
   clearElevenKey: () => Promise<{ ok: boolean }>;
+  /** The optional key for the person's own server. Its address and model name
+   *  are ordinary settings and go through patchSettings. */
+  setServerKey: (key: string) => Promise<{ ok: boolean }>;
+  clearServerKey: () => Promise<{ ok: boolean }>;
   patchSettings: (patch: Partial<UserSettings>) => Promise<UserSettings>;
   onSettingsChanged: (cb: (s: UserSettings) => void) => () => void;
 
