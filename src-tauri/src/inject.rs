@@ -487,8 +487,21 @@ pub fn inject_text(text: &str) -> InjectResult {
         return InjectResult::err("no text field focused — click into one first");
     };
 
-    sys::focus(target.hwnd);
-    std::thread::sleep(Duration::from_millis(PRE_DELAY_MS));
+    // Windows refuses a focus change now and then — right after a click on
+    // the pill most of all — and lets the same request through a moment later.
+    // Giving up on the first refusal threw away a sentence that was already
+    // transcribed, so it is asked three times.
+    for attempt in 0..3 {
+        if attempt > 0 {
+            crate::logline("[inject] focus refused — asking again");
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        sys::focus(target.hwnd);
+        std::thread::sleep(Duration::from_millis(PRE_DELAY_MS));
+        if sys::foreground().is_some_and(|f| f.hwnd == target.hwnd) {
+            break;
+        }
+    }
 
     // Focus may not have taken. `SetForegroundWindow` is refused for plenty of
     // ordinary reasons — a modal elsewhere, a foreground lock timeout — and
@@ -499,9 +512,13 @@ pub fn inject_text(text: &str) -> InjectResult {
     match sys::foreground() {
         Some(front) if front.hwnd == target.hwnd => {}
         _ => {
-            return InjectResult::err(
-                "could not focus your text field — click into it and try again",
-            )
+            // The words are not lost: they go on the clipboard, and the person
+            // is told to paste them.
+            return InjectResult::err(if sys::clipboard_write_text(&clean) {
+                "could not reach your text field — the text is on the clipboard, press Ctrl+V"
+            } else {
+                "could not focus your text field — click into it and try again"
+            });
         }
     }
 

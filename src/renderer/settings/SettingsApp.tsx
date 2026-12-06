@@ -346,6 +346,8 @@ export const SettingsApp: React.FC = () => {
   const [cfg, setCfg] = useState<PublicConfig | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [usage, setUsage] = useState<UsageStats | null>(null);
+  /** The history entry opened to its full text, if any. */
+  const [openHist, setOpenHist] = useState<string | null>(null);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [version, setVersion] = useState('');
@@ -1323,15 +1325,21 @@ export const SettingsApp: React.FC = () => {
             <p className="sv-none">{t(uiLang, 'settings.history.empty')}</p>
           ) : (
             <>
-              <ul className="sv-hist">
+              {/* One line an entry, so a long history stays a list you can
+                  scan; a click opens the whole of one entry. */}
+              <ul className="sv-hist compact">
                 {history.map((h) => (
-                  <li key={h.id} className="sv-hist-item">
-                    <div className="sv-hist-main">
-                      <p className="sv-hist-text">{h.text}</p>
-                      <div className="sv-hist-meta">
-                        {humanizeTime(uiLang, h.ts)} · {t(uiLang, 'settings.history.chars', { count: h.chars })}
-                      </div>
-                    </div>
+                  <li key={h.id} className={`sv-hist-item${openHist === h.id ? ' open' : ''}`}>
+                    <button
+                      type="button"
+                      className="sv-hist-main"
+                      aria-expanded={openHist === h.id}
+                      title={t(uiLang, 'settings.history.chars', { count: h.chars })}
+                      onClick={() => setOpenHist((v) => (v === h.id ? null : h.id))}
+                    >
+                      <span className="sv-hist-text">{h.text}</span>
+                      <span className="sv-hist-meta">{humanizeTime(uiLang, h.ts)}</span>
+                    </button>
                     <div className="sv-hist-actions">
                       <button className="sv-icon-btn" title={t(uiLang, 'settings.history.copy')} aria-label={t(uiLang, 'settings.history.copy')} onClick={() => void copyHistory(h)}>
                         {copiedId === h.id ? <Check size={13} /> : <Copy size={13} />}

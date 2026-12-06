@@ -15,6 +15,8 @@ interface DictationSession {
   transcriptions: Promise<void>;
   outputs: Promise<void>;
   anyInjected: boolean;
+  /** Something said in this session failed to be transcribed or typed. */
+  failed: boolean;
   close: Promise<void> | null;
   closeSettled: boolean;
 }
@@ -199,7 +201,7 @@ export const EngineApp: React.FC = () => {
   function newSession(recording: boolean): DictationSession {
     return { id: ++nextSessionId.current, recording, ready: false, cancelled: false, closed: false,
       recorder: null, transcriptions: Promise.resolve(), outputs: Promise.resolve(),
-      anyInjected: false, close: null, closeSettled: false };
+      anyInjected: false, failed: false, close: null, closeSettled: false };
   }
 
   function enqueueSegment(session: DictationSession, samples: Float32Array): void {
@@ -214,13 +216,14 @@ export const EngineApp: React.FC = () => {
         const res = await window.spaleVoice.transcribe(wav, langRef.current);
         if (!canContinue(session)) return;
         if (res?.error) {
+          session.failed = true;
           pushState({ state: 'error', error: res.error });
         } else if (res?.text) {
           enqueueInjection(session, res.text + ' ');
           if (session.recording) pushState({ state: 'recording' });
         }
       } catch (err) {
-        if (canContinue(session)) pushState({ state: 'error', error: (err as Error)?.message || 'transcription failed' });
+        if (canContinue(session)) { session.failed = true; pushState({ state: 'error', error: (err as Error)?.message || 'transcription failed' }); }
       }
     });
   }
@@ -235,9 +238,9 @@ export const EngineApp: React.FC = () => {
         const r = await window.spaleVoice.outputSegment(text);
         if (!canContinue(session)) return;
         if (r?.ok) session.anyInjected = true;
-        else pushState({ state: 'error', error: r?.error || 'injection failed' });
+        else { session.failed = true; pushState({ state: 'error', error: r?.error || 'injection failed' }); }
       } catch (err) {
-        if (canContinue(session)) pushState({ state: 'error', error: (err as Error)?.message || 'injection failed' });
+        if (canContinue(session)) { session.failed = true; pushState({ state: 'error', error: (err as Error)?.message || 'injection failed' }); }
       }
     });
   }
@@ -400,6 +403,14 @@ export const EngineApp: React.FC = () => {
             successTimer.current = null;
             if (sessionRef.current === session && !session.cancelled) pushState({ state: 'idle' });
           }, 900);
+        } else if (!session.cancelled && session.failed) {
+          // The fault stays on the pill long enough to be seen. It used to be
+          // replaced by idle ten milliseconds later, which read as the app
+          // simply doing nothing with what was said.
+          successTimer.current = setTimeout(() => {
+            successTimer.current = null;
+            if (sessionRef.current === session && !session.cancelled) pushState({ state: 'idle' });
+          }, 3000);
         } else if (!session.cancelled || wasRecording) {
           pushState({ state: 'idle' });
         }

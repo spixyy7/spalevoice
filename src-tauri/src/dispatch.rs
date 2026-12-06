@@ -471,6 +471,16 @@ fn deliver(app: &AppHandle, d: crate::output::Delivery) -> Value {
                     "[output] segment failed: {}",
                     r.error.clone().unwrap_or_default()
                 ));
+                // The pill can only show a triangle, and this fault has an
+                // instruction in it: where the words went.
+                if r.error.as_deref().is_some_and(|e| e.contains("clipboard")) {
+                    let sr = crate::config::settings().get("uiLanguage").and_then(Value::as_str) == Some("sr");
+                    notify(if sr {
+                        "Nije moglo da se upiše u polje. Tekst je u clipboardu, pritisnite Ctrl+V."
+                    } else {
+                        "Couldn't type into your text field. The text is on the clipboard: press Ctrl+V."
+                    });
+                }
             }
             inject_result(&r)
         }
