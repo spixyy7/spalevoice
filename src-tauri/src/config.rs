@@ -100,6 +100,9 @@ pub fn default_settings() -> Value {
         // Both empty until somebody fills them in under Settings → Models.
         "serverUrl": "",
         "serverModel": "",
+        // The servers saved by name, and which one is in use.
+        "serverId": "",
+        "servers": [],
         "language": "sr",
         "micId": "",
         "recordingMode": "toggle",
@@ -578,11 +581,46 @@ pub fn migrate(raw: &Value) -> Value {
     }
     // The server's address and model name are text. Anything else in their
     // place came from a hand-edited file, and is no address.
-    for key in ["serverUrl", "serverModel"] {
+    for key in ["serverUrl", "serverModel", "serverId"] {
         if !merged.get(key).map(|v| v.is_string()).unwrap_or(false) {
             merged.insert(key.to_string(), json!(""));
         }
     }
+    // The saved servers: each one an object with a usable id and text fields.
+    // Anything else came from a hand-edited file and is dropped.
+    let text_of = |o: &Map<String, Value>, k: &str| {
+        o.get(k).and_then(Value::as_str).unwrap_or("").to_string()
+    };
+    let mut servers: Vec<Value> = merged
+        .get("servers")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_object)
+                .filter(|o| valid_server_id(&text_of(o, "id")))
+                .map(|o| {
+                    json!({
+                        "id": text_of(o, "id"),
+                        "name": text_of(o, "name"),
+                        "url": text_of(o, "url"),
+                        "model": text_of(o, "model"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // A server typed in before servers had names becomes the first saved one.
+    let url = js_string(merged.get("serverUrl"));
+    if servers.is_empty() && !url.trim().is_empty() {
+        servers.push(json!({
+            "id": "s1",
+            "name": "",
+            "url": url,
+            "model": js_string(merged.get("serverModel")),
+        }));
+        merged.insert("serverId".to_string(), json!("s1"));
+    }
+    merged.insert("servers".to_string(), Value::Array(servers));
     if !truthy(merged.get("hotkeyToggleRecord")) {
         merged.insert("hotkeyToggleRecord".to_string(), json!(DEFAULT_HOTKEY));
     }
@@ -1127,9 +1165,68 @@ pub fn set_server_key(key: &str) {
     upsert_user_env("SPALEVOICE_SERVER_KEY", key.trim());
 }
 
-pub fn clear_server_key() {
-    upsert_user_env("SPALEVOICE_SERVER_KEY", "");
+/// A saved server's id: short, lower-case letters and digits, because it
+/// becomes part of the name of its key's line in .env.
+pub fn valid_server_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 16 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
+
+/// Where a saved server's own key is kept, next to the key in use.
+fn server_slot(id: &str) -> Option<String> {
+    valid_server_id(id).then(|| format!("SPALEVOICE_SERVER_KEY_{}", id.to_ascii_uppercase()))
+}
+
+fn active_server_id() -> String {
+    js_string(load_settings(false).get("serverId"))
+}
+
+/// Save a key for one saved server, and for the server in use when it is that
+/// one. An empty id means the server in use.
+pub fn set_server_key_for(key: &str, id: &str) {
+    if let Some(slot) = server_slot(id) {
+        upsert_user_env(&slot, key.trim());
+    }
+    if id.is_empty() || id == active_server_id() {
+        set_server_key(key);
+    }
+}
+
+pub fn clear_server_key_for(id: &str) {
+    set_server_key_for("", id);
+}
+
+/// The server in use is changing from `prev` to `next`: the key in use becomes
+/// `next`'s own. `prev`'s key is first kept under its id when it has none
+/// there yet, which is how a key saved before servers had names survives.
+pub fn switch_server_key(prev: &str, next: &str) {
+    if let (Some(slot), Some(key)) = (server_slot(prev), server_key()) {
+        if env_var(&slot).is_none() {
+            upsert_user_env(&slot, &key);
+        }
+    }
+    let key = server_slot(next).and_then(|s| env_var(&s)).unwrap_or_default();
+    set_server_key(&key);
+}
+
+/// A server was removed: its own key goes with it.
+pub fn forget_server_key(id: &str) {
+    if let Some(slot) = server_slot(id) {
+        upsert_user_env(&slot, "");
+    }
+}
+
+/// Which of these saved servers have a key. Ids only, never a key.
+pub fn server_key_ids(ids: &[String]) -> Vec<String> {
+    let active = active_server_id();
+    ids.iter()
+        .filter(|id| {
+            server_slot(id).and_then(|s| env_var(&s)).is_some()
+                || (**id == active && server_key().is_some())
+        })
+        .cloned()
+        .collect()
+}
+
 
 pub fn set_model(model: &str) {
     let m = if model.is_empty() { DEFAULT_MODEL } else { model };
@@ -1504,6 +1601,19 @@ mod tests {
         assert_eq!(kept["serverUrl"], json!("http://192.168.1.20:8000/v1"));
         assert_eq!(kept["serverModel"], json!("large-v3"));
         // A hand-edited file can hold anything.
+        // The one server typed in before servers had names becomes the first
+        // saved one, and is the one in use.
+        assert_eq!(kept["serverId"], json!("s1"));
+        assert_eq!(kept["servers"], json!([{ "id": "s1", "name": "", "url": "http://192.168.1.20:8000/v1", "model": "large-v3" }]));
+        assert_eq!(fresh["servers"], json!([]));
+        // A saved list is kept, minus what no build could have written.
+        let listed = migrate(&json!({ "servers": [
+            { "id": "ab12", "name": "chen", "url": "http://10.0.0.2:8000/v1", "model": "m" },
+            { "id": "../X", "name": "bad" }, 7, { "name": "no id" }
+        ], "serverId": "ab12" }));
+        assert_eq!(listed["servers"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["servers"][0]["name"], json!("chen"));
+        assert_eq!(listed["serverId"], json!("ab12"));
         let odd = migrate(&json!({ "serverUrl": 8000, "serverModel": null }));
         assert_eq!(odd["serverUrl"], json!(""));
         assert_eq!(odd["serverModel"], json!(""));

@@ -16,7 +16,7 @@ import type {
   SystemCheck, LocalModelInfo, ScanStatus,
 } from '../../shared/types';
 import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
-import { isLocalModel, isServerModel } from '../../shared/models';
+import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
 } from '../../shared/hotkeys';
@@ -781,7 +781,10 @@ export const SettingsApp: React.FC = () => {
   const localRow = local ? models?.find((m) => `local-${m.id}` === modelName) : undefined;
   const modelLabel = local
     ? (localRow?.name ?? modelName.slice('local-'.length))
-    : isServerModel(modelName) ? t(uiLang, 'models.server.name')
+    : isServerModel(modelName) ? (() => {
+      const on = (s.servers ?? []).find((x) => x.id === s.serverId);
+      return on ? serverLabel(on) : t(uiLang, 'models.server.name');
+    })()
     : (modelInfo?.label ?? modelName);
   let sourceFault = false;
   let sourceLine: string;
@@ -1202,6 +1205,8 @@ export const SettingsApp: React.FC = () => {
             cfg={cfg}
             serverUrl={s.serverUrl ?? ''}
             serverModel={s.serverModel ?? ''}
+            servers={s.servers ?? []}
+            serverId={s.serverId ?? ''}
             onServer={patch}
             models={models}
             sys={sys}

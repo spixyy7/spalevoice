@@ -572,6 +572,12 @@ pub struct UserSettings {
     /// for. Used only while the model is `own-server`.
     pub server_url: String,
     pub server_model: String,
+    /// Which of `servers` the two above were copied from; empty for none.
+    pub server_id: String,
+    /// Every server the person saved, each under the name they gave it. The
+    /// one in use is also in `serverUrl` / `serverModel`, which is what the
+    /// transcription client reads. Keys are not here: they are in .env.
+    pub servers: Vec<SavedServer>,
     pub language: DictationLang,
     pub mic_id: String,
     pub recording_mode: RecordingMode,
@@ -699,6 +705,20 @@ pub struct UserSettings {
     pub extra: Map<String, Value>,
 }
 
+/// One server the person saved under Settings → Models.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedServer {
+    pub id: String,
+    /// What the person called it. Empty shows the address's host instead.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub model: String,
+}
+
 /// `DEFAULT_SETTINGS` from `src/main/config.ts`, value for value.
 ///
 /// These are what a fresh install gets and what every unset key falls back to,
@@ -711,6 +731,8 @@ impl Default for UserSettings {
             model: DEFAULT_MODEL.to_string(),
             server_url: String::new(),
             server_model: String::new(),
+            server_id: String::new(),
+            servers: Vec::new(),
             language: DictationLang::Sr,
             mic_id: String::new(),
             recording_mode: RecordingMode::Toggle,
@@ -807,6 +829,8 @@ impl<'de> Deserialize<'de> for UserSettings {
         take(&mut raw, "model", &mut s.model);
         take(&mut raw, "serverUrl", &mut s.server_url);
         take(&mut raw, "serverModel", &mut s.server_model);
+        take(&mut raw, "serverId", &mut s.server_id);
+        take(&mut raw, "servers", &mut s.servers);
         // Not `take`: a language that is not one of the four is auto-detect, not
         // the default. `migrate()`'s VALID_LANGS clamp lands on 'sr-en', and it
         // has to happen here — by the time the value is typed, the string that
@@ -994,6 +1018,8 @@ mod tests {
       "model": "local-small",
       "serverUrl": "http://192.168.1.20:8000/v1",
       "serverModel": "large-v3",
+      "serverId": "k3x9",
+      "servers": [{ "id": "k3x9", "name": "chen", "url": "http://192.168.1.20:8000/v1", "model": "large-v3" }],
       "language": "zh",
       "micId": "mic-1",
       "recordingMode": "hold",

@@ -1,9 +1,9 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, RotateCcw, Search, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { Disclosure, Row, Segmented, useSearchQuery } from './controls';
-import type { DictationLang, LocalModelInfo, PublicConfig, ScanStatus, SystemCheck, UserSettings } from '../../shared/types';
+import type { DictationLang, LocalModelInfo, PublicConfig, SavedServer, ScanStatus, SystemCheck, UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
-import { isLocalModel, isServerModel, providerFor, serverBase, SERVER_DEFAULT_MODEL, SERVER_MODEL } from '../../shared/models';
+import { isLocalModel, isServerModel, newServerId, providerFor, serverBase, serverLabel, SERVER_DEFAULT_MODEL, SERVER_MODEL } from '../../shared/models';
 
 // ─── Choosing a model ────────────────────────────────────────────────────────
 // The page used to be three stacked groups: a dropdown of cloud models, two
@@ -109,15 +109,18 @@ export const ModelPicker: React.FC<{
    *  asked for. Ordinary settings — only its key is a secret. */
   serverUrl: string;
   serverModel: string;
-  /** Save those two. Answers false when it could not, having said so itself. */
-  onServer: (p: Pick<UserSettings, 'serverUrl' | 'serverModel'>) => Promise<boolean>;
+  /** The servers saved by name, and which one is in use. */
+  servers: SavedServer[];
+  serverId: string;
+  /** Save those. Answers false when it could not, having said so itself. */
+  onServer: (p: Partial<Pick<UserSettings, 'serverUrl' | 'serverModel' | 'serverId' | 'servers'>>) => Promise<boolean>;
   models: LocalModelInfo[] | null;
   sys: SystemCheck | null;
   scan: ScanStatus | null;
   onScan: () => void;
   refreshConfig: () => Promise<void>;
   flash: (kind: 'ok' | 'err', msg: string) => void;
-}> = ({ lang, dictationLang, inUse, picked, onPick, cfg, serverUrl, serverModel, onServer, models, sys, scan, onScan, refreshConfig, flash }) => {
+}> = ({ lang, dictationLang, inUse, picked, onPick, cfg, serverUrl, serverModel, servers, serverId, onServer, models, sys, scan, onScan, refreshConfig, flash }) => {
   const q = useSearchQuery();
   const [tab, setTab] = useState<Where | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
@@ -127,6 +130,12 @@ export const ModelPicker: React.FC<{
   // what is saved.
   const [addressDraft, setAddressDraft] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [labelDraft, setLabelDraft] = useState<string | null>(null);
+  /** The saved server the fields show: its id, 'new' for one being added, or
+   *  null for the one in use. */
+  const [editing, setEditing] = useState<string | null>(null);
+  /** Which saved servers have a key. Ids only: the keys stay in the host. */
+  const [keyIds, setKeyIds] = useState<string[]>([]);
   const [advanced, setAdvanced] = useState(false);
   /** Downloads the person stopped themselves, by id. */
   const cancelled = useRef(new Set<string>());
@@ -215,39 +224,106 @@ export const ModelPicker: React.FC<{
 
   // The server's three fields are saved together: an address without the model
   // name it goes with would send the next sentence asking for the wrong thing.
-  const address = addressDraft ?? serverUrl;
-  const serverName = nameDraft ?? serverModel;
+  //
+  // Several can be saved, each under a name. The one in use is also copied to
+  // serverUrl / serverModel, which is what the transcription client reads.
+  const activeId = servers.some((x) => x.id === serverId) ? serverId : '';
+  const targetId = editing ?? (activeId || 'new');
+  const target = servers.find((x) => x.id === targetId) ?? null;
+  const isNew = !target;
+  const savedUrl = target?.url ?? (servers.length ? '' : serverUrl);
+  const savedModel = target?.model ?? (servers.length ? '' : serverModel);
+  const savedLabel = target?.name ?? '';
+  const address = addressDraft ?? savedUrl;
+  const serverName = nameDraft ?? savedModel;
+  const label = labelDraft ?? savedLabel;
+  const targetHasKey = !!target && keyIds.includes(target.id);
   // Compared as typed, not as the address it would become: something that is
   // no address at all still has to reach Save, which is what says so.
-  const serverDirty = address.trim() !== serverUrl || serverBase(address) !== serverUrl
-    || serverName.trim() !== serverModel || !!keyDraft.trim();
+  const serverDirty = isNew
+    ? !!address.trim()
+    : address.trim() !== savedUrl || serverBase(address) !== savedUrl
+      || serverName.trim() !== savedModel || label.trim() !== savedLabel || !!keyDraft.trim();
+
+  const serverIdsKey = servers.map((x) => x.id).join(',');
+  const loadKeyIds = useCallback(async () => {
+    try { setKeyIds(await window.spaleVoice.serverKeyIds(serverIdsKey ? serverIdsKey.split(',') : [])); }
+    catch { /* an old host */ }
+  }, [serverIdsKey]);
+  useEffect(() => { void loadKeyIds(); }, [loadKeyIds, cfg?.hasServerKey]);
+
+  const resetServerDrafts = () => {
+    setAddressDraft(null);
+    setNameDraft(null);
+    setLabelDraft(null);
+    setKeyDraft('');
+    setShowKey(false);
+  };
 
   const saveServer = useCallback(async () => {
     const base = serverBase(address);
-    // Something was typed and there is no address in it. Saving that would
-    // quietly remove the address that is there now.
-    if (address.trim() && !base) { flash('err', t(lang, 'models.server.bad')); return; }
+    // Something was typed and there is no address in it, or a new server with
+    // no address at all: neither is a server.
+    if (!base) { flash('err', t(lang, 'models.server.bad')); return; }
+    const id = target?.id ?? newServerId();
+    const entry: SavedServer = { id, name: label.trim(), url: base, model: serverName.trim() };
+    const list = target ? servers.map((x) => (x.id === id ? entry : x)) : [...servers, entry];
+    // A new server is added to be used; an edit to the one in use changes
+    // what is in use; an edit to another one changes only the list.
+    const makeActive = !target || id === activeId || !activeId;
     try {
-      if (!(await onServer({ serverUrl: base, serverModel: serverName.trim() }))) return;
+      const ok = await onServer(makeActive
+        ? { servers: list, serverId: id, serverUrl: base, serverModel: entry.model }
+        : { servers: list });
+      if (!ok) return;
+      if (makeActive && id !== activeId) await window.spaleVoice.switchServerKey(activeId || serverId, id);
       const k = keyDraft.trim();
-      if (k) await window.spaleVoice.setServerKey(k);
-      setAddressDraft(null);
-      setNameDraft(null);
-      setKeyDraft('');
-      setShowKey(false);
+      if (k) await window.spaleVoice.setServerKey(k, id);
+      resetServerDrafts();
+      setEditing(makeActive ? null : id);
       await refreshConfig();
+      await loadKeyIds();
       flash('ok', t(lang, 'settings.toast.saved.server'));
     } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
-  }, [address, serverName, keyDraft, onServer, refreshConfig, flash, lang]);
+  }, [address, serverName, label, keyDraft, target, servers, activeId, serverId, onServer, refreshConfig, loadKeyIds, flash, lang]);
+
+  const useServer = useCallback(async (x: SavedServer) => {
+    try {
+      if (!(await onServer({ serverId: x.id, serverUrl: x.url, serverModel: x.model }))) return;
+      await window.spaleVoice.switchServerKey(activeId, x.id);
+      resetServerDrafts();
+      setEditing(null);
+      await refreshConfig();
+      flash('ok', t(lang, 'settings.toast.server.using', { name: serverLabel(x) }));
+    } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
+  }, [activeId, onServer, refreshConfig, flash, lang]);
+
+  const forgetServer = useCallback(async (x: SavedServer) => {
+    const list = servers.filter((y) => y.id !== x.id);
+    try {
+      if (x.id === activeId) {
+        // The one in use goes: the next saved one takes its place, or none.
+        const next = list[0];
+        if (!(await onServer({ servers: list, serverId: next?.id ?? '', serverUrl: next?.url ?? '', serverModel: next?.model ?? '' }))) return;
+        await window.spaleVoice.switchServerKey('', next?.id ?? '');
+      } else if (!(await onServer({ servers: list }))) return;
+      await window.spaleVoice.forgetServerKey(x.id);
+      resetServerDrafts();
+      setEditing(null);
+      await refreshConfig();
+      flash('ok', t(lang, 'settings.toast.server.removed', { name: serverLabel(x) }));
+    } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
+  }, [servers, activeId, onServer, refreshConfig, flash, lang]);
 
   const removeServerKey = useCallback(async () => {
     try {
-      await window.spaleVoice.clearServerKey();
+      await window.spaleVoice.clearServerKey(target?.id ?? '');
       setKeyDraft('');
       await refreshConfig();
+      await loadKeyIds();
       flash('ok', t(lang, 'settings.toast.removed.key'));
     } catch { flash('err', t(lang, 'settings.toast.failed.clear')); }
-  }, [refreshConfig, flash, lang]);
+  }, [target, refreshConfig, loadKeyIds, flash, lang]);
 
   // ── One row ──
   // The whole line is the control: a radio that says which model you asked
@@ -483,14 +559,72 @@ export const ModelPicker: React.FC<{
   const serverRow = () => {
     const has = !!cfg?.hasServer;
     const using = inUse === SERVER_MODEL;
+    const activeServer = servers.find((x) => x.id === activeId);
     const status = using && cfg?.model === SERVER_MODEL ? (cfg.apiStatus ?? 'unknown') : 'unknown';
     const fault = has && !['unknown', 'working', 'key_valid'].includes(status);
     const said = t(lang, apiStatusKey(SERVER_MODEL, status));
     const onEnter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && serverDirty) void saveServer(); };
 
+    const saved = servers.length > 0 && (
+      <div className="sv-mp-srvlist" role="list">
+        {servers.map((x) => {
+          const on = x.id === activeId;
+          const name = serverLabel(x);
+          return (
+            <div key={x.id} role="listitem" className={`sv-mp-srv${on ? ' on' : ''}${x.id === targetId ? ' sel' : ''}`}>
+              <button
+                type="button"
+                className="sv-mp-srv-main"
+                onClick={() => { if (!on) void useServer(x); }}
+                aria-pressed={on}
+                aria-label={t(lang, 'models.server.use', { name })}
+              >
+                <span className={`sv-mp-srv-dot${on ? ' on' : ''}`} aria-hidden="true" />
+                <span className="sv-mp-srv-text">
+                  <span className="sv-mp-srv-name">{name}</span>
+                  <span className="sv-mp-srv-addr">{x.url} · {x.model || SERVER_DEFAULT_MODEL}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="sv-icon-btn"
+                onClick={() => { resetServerDrafts(); setEditing(x.id); }}
+                title={t(lang, 'models.server.edit', { name })}
+                aria-label={t(lang, 'models.server.edit', { name })}
+              ><Pencil size={13} /></button>
+              <button
+                type="button"
+                className="sv-icon-btn danger"
+                onClick={() => void forgetServer(x)}
+                title={t(lang, 'models.server.forget', { name })}
+                aria-label={t(lang, 'models.server.forget', { name })}
+              ><Trash2 size={13} /></button>
+            </div>
+          );
+        })}
+      </div>
+    );
+
     const fields = (
       <div className="sv-mp-server">
+        {servers.length > 0 && (
+          <div className="sv-mp-srv-head">
+            {isNew ? t(lang, 'models.server.new') : t(lang, 'models.server.editing', { name: serverLabel(target!) })}
+          </div>
+        )}
         <div className="sv-mp-fields">
+          <label className="sv-mp-field-label" htmlFor="sv-server-label">{t(lang, 'models.server.label')}</label>
+          <input
+            id="sv-server-label"
+            type="text"
+            className="sv-input"
+            placeholder={t(lang, 'models.server.label.placeholder')}
+            spellCheck={false}
+            autoComplete="off"
+            value={label}
+            onChange={(e) => setLabelDraft(e.target.value)}
+            onKeyDown={onEnter}
+          />
           <label className="sv-mp-field-label" htmlFor="sv-server-address">{t(lang, 'models.server.address')}</label>
           <input
             id="sv-server-address"
@@ -521,7 +655,7 @@ export const ModelPicker: React.FC<{
               id="sv-server-key"
               type={showKey ? 'text' : 'password'}
               className="sv-input sv-input-mono"
-              placeholder={t(lang, cfg?.hasServerKey ? 'models.state.key' : 'models.server.key.optional')}
+              placeholder={t(lang, targetHasKey ? 'models.state.key' : 'models.server.key.optional')}
               autoComplete="off"
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
@@ -534,8 +668,14 @@ export const ModelPicker: React.FC<{
         </div>
         <div className="sv-btnrow">
           <button className="sv-btn solid" onClick={() => void saveServer()} disabled={!serverDirty}>{t(lang, 'action.save')}</button>
-          {cfg?.hasServerKey && (
+          {targetHasKey && (
             <button className="sv-btn danger" onClick={() => void removeServerKey()}>{t(lang, 'models.key.remove')}</button>
+          )}
+          {servers.length > 0 && !isNew && (
+            <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing('new'); }}><Plus size={13} /> {t(lang, 'models.server.add')}</button>
+          )}
+          {servers.length > 0 && editing !== null && (
+            <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing(null); }}>{t(lang, 'action.cancel')}</button>
           )}
         </div>
       </div>
@@ -554,13 +694,14 @@ export const ModelPicker: React.FC<{
               {fault ? `${said}.` : t(lang, 'models.ready.cloud', { status: said })}
             </span>
           </div>
+          {saved}
           {fields}
         </div>
       );
 
     return row({
       value: SERVER_MODEL,
-      name: t(lang, 'models.server.name'),
+      name: activeServer ? `${t(lang, 'models.server.name')} · ${serverLabel(activeServer)}` : t(lang, 'models.server.name'),
       note: t(lang, 'models.server.note'),
       meta: t(lang, 'models.server.meta'),
       state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>

@@ -225,6 +225,15 @@ export interface DisplayInfo {
   scaleFactor: number;
 }
 
+/** One server saved under Settings → Models. Its key, if any, is in .env. */
+export interface SavedServer {
+  id: string;
+  /** What the person called it; empty shows the address's host. */
+  name: string;
+  url: string;
+  model: string;
+}
+
 export interface UserSettings {
   // ── Voice input ──
   model: string;
@@ -234,6 +243,10 @@ export interface UserSettings {
   serverUrl: string;
   /** The model name that server is asked for. Empty means `whisper-1`. */
   serverModel: string;
+  /** Which of `servers` the two above were copied from; '' for none. */
+  serverId: string;
+  /** Every server the person saved, each under the name they gave it. */
+  servers: SavedServer[];
   language: DictationLang;
   micId: string;
   recordingMode: RecordingMode;
@@ -402,8 +415,13 @@ export interface SpaleVoiceApi {
   clearElevenKey: () => Promise<{ ok: boolean }>;
   /** The optional key for the person's own server. Its address and model name
    *  are ordinary settings and go through patchSettings. */
-  setServerKey: (key: string) => Promise<{ ok: boolean }>;
-  clearServerKey: () => Promise<{ ok: boolean }>;
+  setServerKey: (key: string, id?: string) => Promise<{ ok: boolean }>;
+  clearServerKey: (id?: string) => Promise<{ ok: boolean }>;
+  /** The server in use changes from `prev` to `next`; its key follows. */
+  switchServerKey: (prev: string, next: string) => Promise<{ ok: boolean }>;
+  forgetServerKey: (id: string) => Promise<{ ok: boolean }>;
+  /** Which of these saved servers have a key. Ids only. */
+  serverKeyIds: (ids: string[]) => Promise<string[]>;
   patchSettings: (patch: Partial<UserSettings>) => Promise<UserSettings>;
   onSettingsChanged: (cb: (s: UserSettings) => void) => () => void;
 

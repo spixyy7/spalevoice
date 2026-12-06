@@ -211,15 +211,34 @@ pub fn dispatch(
         }
         // The optional key for the person's own server. Its address and model
         // name are ordinary settings and arrive through `patchSettings`.
+        // The second argument, when there is one, is the saved server the key
+        // belongs to; without it, the server in use.
         "setServerKey" => {
-            crate::config::set_server_key(&s(args, 0));
+            crate::config::set_server_key_for(&s(args, 0), &s(args, 1));
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
         }
         "clearServerKey" => {
-            crate::config::clear_server_key();
+            crate::config::clear_server_key_for(&s(args, 0));
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
+        }
+        "switchServerKey" => {
+            crate::config::switch_server_key(&s(args, 0), &s(args, 1));
+            crate::relay::broadcast_config(app);
+            json!({ "ok": true })
+        }
+        "forgetServerKey" => {
+            crate::config::forget_server_key(&s(args, 0));
+            json!({ "ok": true })
+        }
+        "serverKeyIds" => {
+            let ids: Vec<String> = args
+                .first()
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            json!(crate::config::server_key_ids(&ids))
         }
         "setModel" => {
             crate::config::set_model(&s(args, 0));

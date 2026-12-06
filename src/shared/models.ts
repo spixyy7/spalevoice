@@ -94,6 +94,20 @@ const TRANSCRIPTIONS_PATH = '/audio/transcriptions';
  *    - trailing slashes are dropped;
  *    - a pasted `/audio/transcriptions` is dropped;
  *    - an address with no path gets `/v1`, where these servers keep the API. */
+/** What a saved server is called on screen: its name, or the host of its
+ *  address when it has none. */
+export function serverLabel(s: { name: string; url: string }): string {
+  const name = (s.name || '').trim();
+  if (name) return name;
+  const host = (s.url || '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0];
+  return host.replace(/:\d+$/, '') || s.url;
+}
+
+/** A fresh id for a saved server: short, lower-case letters and digits. */
+export function newServerId(): string {
+  return Math.random().toString(36).slice(2, 10) || 'srv';
+}
+
 export function serverBase(address: string): string {
   const typed = (address || '').trim();
   if (!typed) return '';

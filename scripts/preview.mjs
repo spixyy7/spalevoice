@@ -49,7 +49,7 @@ const MOCK = `
   const noop = () => {};
   const off  = () => noop;
   const settings = {
-    model: 'gpt-transcribe', serverUrl: '', serverModel: '',
+    model: 'gpt-transcribe', serverUrl: '', serverModel: '', serverId: '', servers: [],
     language: 'sr-en', micId: '', recordingMode: 'toggle',
     removeFillers: true, autoPunctuation: true, autoStopSeconds: 0,
     customVocabulary: '', contextCarryover: true, noiseSuppression: 'off', micSensitivity: 'medium',
@@ -76,6 +76,16 @@ const MOCK = `
   };
   if (qs.get('server')) settings.serverUrl = qs.get('server');
   if (qs.get('serverModel')) settings.serverModel = qs.get('serverModel');
+  // ?servers=2 — two invented servers saved by name, the first in use.
+  if (qs.get('servers')) {
+    settings.servers = [
+      { id: 'a1', name: 'Home server', url: 'http://10.0.0.5:8000/v1', model: 'large-v3' },
+      { id: 'b2', name: '', url: 'http://10.0.0.9:9000/v1', model: '' },
+    ].slice(0, Number(qs.get('servers')) || 2);
+    settings.serverId = 'a1';
+    settings.serverUrl = settings.servers[0].url;
+    settings.serverModel = settings.servers[0].model;
+  }
   const config = () => {
     const local = settings.model.startsWith('local-');
     const eleven = /^scribe/.test(settings.model);
@@ -179,6 +189,9 @@ const MOCK = `
     clearElevenKey: async () => { keys.eleven = false; return { ok: true }; },
     setServerKey: async () => { keys.server = true; return { ok: true }; },
     clearServerKey: async () => { keys.server = false; return { ok: true }; },
+    switchServerKey: async () => ({ ok: true }),
+    forgetServerKey: async () => ({ ok: true }),
+    serverKeyIds: async () => [],
     usageGet: async () => ({ since: Date.now() - 3 * 86400_000, segments: 41, seconds: 618, cost: 0.062, chars: 9120 }),
     listDisplays: async () => ([
       { id: 1, label: '27M2N3500FQ', primary: true, internal: false, bounds: { x: 0, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },
