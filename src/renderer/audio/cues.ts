@@ -1,17 +1,66 @@
 export type Cue = 'start' | 'stop' | 'confirm';
 
 
-export type CuePack = 'bridge' | 'spale' | 'chime' | 'click';
+export type CuePack = 'minimal' | 'zen' | 'spale' | 'chime' | 'click';
 
-export const CUE_PACKS: readonly CuePack[] = ['bridge', 'spale', 'chime', 'click'] as const;
+export const CUE_PACKS: readonly CuePack[] = ['minimal', 'zen', 'spale', 'chime', 'click'] as const;
 
-export const DEFAULT_CUE_PACK: CuePack = 'bridge';
+export const DEFAULT_CUE_PACK: CuePack = 'minimal';
+
+/** Packs that are recorded files rather than played on the instrument below.
+ *  They are UI SFX's "minimal" and "zen" sets (CC0, github.com/romainsimon/uisfx),
+ *  shipped in public/sounds. */
+const SAMPLED: Partial<Record<CuePack, string>> = { minimal: 'minimal', zen: 'zen' };
+const FILE: Record<Cue, string> = { start: 'start', stop: 'stop', confirm: 'success' };
 
 let pack: CuePack = DEFAULT_CUE_PACK;
 
-/** Point the instrument at a different family. Takes effect on the next cue. */
+/** Point the instrument at a different family. Takes effect on the next cue.
+ *  The old default, 'bridge', was replaced by 'minimal'. */
 export function setCuePack(next: string | undefined): void {
+  if (next === 'bridge') next = 'minimal';
   if (next && (CUE_PACKS as readonly string[]).includes(next)) pack = next as CuePack;
+  preload();
+}
+
+/** Decoded files, by "pack/file". A cue whose file is not decoded yet waits
+ *  for it, so the first press after launch still sounds. */
+const samples = new Map<string, Promise<AudioBuffer | null>>();
+
+function sample(c: AudioContext, dir: string, file: string): Promise<AudioBuffer | null> {
+  const key = `${dir}/${file}`;
+  let p = samples.get(key);
+  if (!p) {
+    p = (typeof fetch === 'function' ? fetch(`./sounds/${key}.ogg`) : Promise.reject(new Error('no fetch')))
+      .then((r) => r.arrayBuffer())
+      .then((b) => c.decodeAudioData(b))
+      .catch(() => { samples.delete(key); return null; });
+    samples.set(key, p);
+  }
+  return p;
+}
+
+function preload(): void {
+  const dir = SAMPLED[pack];
+  const inst = dir ? instrument() : null;
+  if (!dir || !inst) return;
+  for (const f of Object.values(FILE)) void sample(inst.c, dir, f);
+}
+
+/** Recorded files are mastered already, so they skip the instrument's
+ *  filters, room and compressor and go out at the slider's level. */
+function playSample(c: AudioContext, dir: string, kind: Cue): void {
+  void sample(c, dir, FILE[kind]).then((buf) => {
+    if (!buf) return;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    const g = c.createGain();
+    g.gain.value = (gainFor(volume) / MAX_GAIN) * 0.9;
+    src.connect(g);
+    g.connect(c.destination);
+    src.onended = () => { src.disconnect(); g.disconnect(); };
+    src.start();
+  });
 }
 
 
@@ -166,27 +215,6 @@ function note(c: AudioContext, out: GainNode, at: number, freq: number, peak: nu
 }
 
 
-/** Spale signal: a single softly gated pitch glide, without sampled audio. */
-function signal(c: AudioContext, out: GainNode, at: number, kind: Cue): void {
-  const timing = kind === 'confirm' ? 0.24 : 0.16;
-  const from = kind === 'stop' ? 760 : 380;
-  const to = kind === 'start' ? 570 : kind === 'stop' ? 380 : 950;
-  const osc = c.createOscillator();
-  const envelope = c.createGain();
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(from, at);
-  osc.frequency.exponentialRampToValueAtTime(to, at + timing);
-  envelope.gain.setValueAtTime(0, at);
-  envelope.gain.linearRampToValueAtTime(kind === 'stop' ? 0.12 : 0.18, at + 0.012);
-  envelope.gain.linearRampToValueAtTime(0.09, at + timing * 0.55);
-  envelope.gain.linearRampToValueAtTime(0, at + timing);
-  osc.connect(envelope);
-  envelope.connect(out);
-  osc.onended = () => { osc.disconnect(); envelope.disconnect(); };
-  osc.start(at);
-  osc.stop(at + timing + 0.01);
-}
-
 /** The 30 ms of filtered air in front of the note. Below the level where it is
  *  audible as noise, and above the level where the cue sounds synthetic. */
 function air(c: AudioContext, out: GainNode, at: number, peak: number): void {
@@ -214,7 +242,7 @@ function air(c: AudioContext, out: GainNode, at: number, peak: number): void {
 /** How wet each pack wants to be. A pack that is meant to sound close and dry
  *  gets no room at all; the send is set per cue rather than per context so the
  *  choice can change without rebuilding the whole instrument. */
-const ROOM: Record<CuePack, number> = { bridge: 0, spale: 0.18, chime: 0.22, click: 0 };
+const ROOM: Record<CuePack, number> = { minimal: 0, zen: 0, spale: 0.18, chime: 0.22, click: 0 };
 
 /**
  * Play one cue. Safe to call from any renderer, at any time, as often as you
@@ -236,9 +264,9 @@ export function playCue(kind: Cue): void {
     // already being rendered, and the attack gets clipped back into a tick.
     const t = c.currentTime + 0.02;
 
-    // The stored key is retained so existing settings select the new Spale signal.
-    if (pack === 'bridge') {
-      signal(c, out, t, kind);
+    const dir = SAMPLED[pack];
+    if (dir) {
+      playSample(c, dir, kind);
       return;
     }
 

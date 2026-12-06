@@ -59,7 +59,7 @@ const MOCK = `
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: 'Control+Alt+K', hotkeyToggleCloud: 'Control+Alt+B', hotkeyPauseResume: '',
-    hotkeyCancel: 'Escape', cueSound: 'bridge', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
+    hotkeyCancel: 'Escape', cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
     pauseOnFullscreen: false, paused: false,
   };

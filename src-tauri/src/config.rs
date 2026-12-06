@@ -64,11 +64,13 @@ const DEFAULT_SOUND_VOLUME: f64 = 0.8;
 /// Which family of cue sounds. Not a matter of taste in the code: the
 /// renderer owns the synthesis and this is only the NAME it is asked for, so
 /// the list below and CUE_PACKS in src/renderer/audio/cues.ts must agree.
-const DEFAULT_CUE_SOUND: &str = "bridge";
+const DEFAULT_CUE_SOUND: &str = "minimal";
 const VALID_LANGS: [&str; 4] = ["sr-en", "en", "sr", "zh"];
 const VALID_SENSITIVITY: [&str; 3] = ["low", "medium", "high"];
 const VALID_NOISE: [&str; 3] = ["off", "light", "strong"];
-const VALID_CUE_SOUNDS: [&str; 4] = ["bridge", "spale", "chime", "click"];
+/// "bridge", the default before "minimal", is not on the list, so a saved
+/// "bridge" becomes the new default.
+const VALID_CUE_SOUNDS: [&str; 5] = ["minimal", "zen", "spale", "chime", "click"];
 /// Off, or one of three silence windows. Anything else came from a hand-edited
 /// config.json and falls back to off.
 const VALID_AUTOSTOP: [f64; 4] = [0.0, 3.0, 5.0, 10.0];
@@ -1511,8 +1513,10 @@ mod tests {
         assert_eq!(migrate(&json!({ "noiseSuppression": 7 }))["noiseSuppression"], json!("off"));
         // A cue name the renderer does not know is silence with no
         // explanation, so anything unrecognised goes back to the default.
-        assert_eq!(migrate(&json!({ "cueSound": "airhorn" }))["cueSound"], json!("bridge"));
-        assert_eq!(migrate(&json!({ "cueSound": 3 }))["cueSound"], json!("bridge"));
+        assert_eq!(migrate(&json!({ "cueSound": "airhorn" }))["cueSound"], json!("minimal"));
+        assert_eq!(migrate(&json!({ "cueSound": 3 }))["cueSound"], json!("minimal"));
+        assert_eq!(migrate(&json!({ "cueSound": "bridge" }))["cueSound"], json!("minimal"));
+        assert_eq!(migrate(&json!({ "cueSound": "zen" }))["cueSound"], json!("zen"));
         assert_eq!(migrate(&json!({ "cueSound": "click" }))["cueSound"], json!("click"));
     }
 

@@ -787,7 +787,7 @@ impl Default for UserSettings {
             sound_on_record: true,
             sound_on_insert: false,
             sound_volume: 0.8,
-            cue_sound: "bridge".to_string(),
+            cue_sound: "minimal".to_string(),
             // Runtime
             paused: false,
             model_generation: None,

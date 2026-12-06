@@ -106,7 +106,8 @@ const noiseModeHint = (lang: UiLang, mode: NoiseSuppression) =>
   t(lang, `settings.noise.hint.${mode}`);
 
 const cueSounds = (lang: UiLang) => [
-  { value: 'bridge' as CueSound, label: t(lang, 'settings.sound.cue.bridge') },
+  { value: 'minimal' as CueSound, label: t(lang, 'settings.sound.cue.minimal') },
+  { value: 'zen' as CueSound, label: t(lang, 'settings.sound.cue.zen') },
   { value: 'spale' as CueSound, label: t(lang, 'settings.sound.cue.spale') },
   { value: 'chime' as CueSound, label: t(lang, 'settings.sound.cue.chime') },
   { value: 'click' as CueSound, label: t(lang, 'settings.sound.cue.click') },

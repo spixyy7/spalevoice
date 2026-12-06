@@ -19,6 +19,7 @@ Apache-2.0 ones also require a copy of the licence with a distribution.
 | [tauri-winrt-notification](https://github.com/tauri-apps/winrt-notification) | MIT or Apache-2.0 | the "dictation is ready" notification |
 | [React](https://github.com/facebook/react) + React DOM | MIT | every window's interface |
 | [lucide-react](https://github.com/lucide-icons/lucide) | ISC | icons |
+| [UI SFX](https://github.com/romainsimon/uisfx) "minimal" and "zen" sounds | CC0 1.0 (public domain) | the Minimal and Zen cue sounds, in `src/renderer/public/sounds` |
 | [Vite](https://github.com/vitejs/vite) | MIT | building the interface (build-time only) |
 | [TypeScript](https://github.com/microsoft/TypeScript) | Apache-2.0 | build-time only |
 

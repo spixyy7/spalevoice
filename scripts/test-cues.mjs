@@ -40,18 +40,12 @@ function instrument() {
   return { exports, oscillators };
 }
 
-test('existing default selection plays the new single-voice signal for every event', () => {
-  for (const kind of ['start', 'stop', 'confirm']) {
+test('the recorded packs, and the old default, play files instead of the instrument', () => {
+  for (const family of ['minimal', 'zen', 'bridge']) {
     const { exports, oscillators } = instrument();
-    exports.setCuePack('bridge'); // saved setting from existing installations
-    exports.playCue(kind);
-    assert.equal(oscillators.length, 1);
-    const osc = oscillators[0];
-    assert.ok(osc.stopped > osc.started && osc.stopped - osc.started < 0.5);
-    const [from, to] = osc.frequency.events;
-    assert.ok(kind === 'stop' ? to.value < from.value : to.value > from.value);
-    osc.onended();
-    assert.equal(osc.disconnected, true);
+    exports.setCuePack(family); // 'bridge' is what older installs saved
+    assert.doesNotThrow(() => exports.playCue('start'));
+    assert.equal(oscillators.length, 0);
   }
 });
 

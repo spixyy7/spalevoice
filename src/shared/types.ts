@@ -134,7 +134,7 @@ export type NoiseSuppression = 'off' | 'light' | 'strong';
  *    spale  — the struck-glass bell the product shipped with.
  *    chime  — the same bell, opened out: longer tails, a wetter room.
  *    click  — almost pitchless and gone in a tenth of a second. */
-export type CueSound = 'bridge' | 'spale' | 'chime' | 'click';
+export type CueSound = 'minimal' | 'zen' | 'spale' | 'chime' | 'click';
 /** What happens with the transcript: type it in / copy it / show a popup first. */
 export type OutputMode = 'insert' | 'clipboard' | 'popup';
 export type CloudPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'custom';
