@@ -195,70 +195,52 @@ mod sys {
         }
     }
 
-    /// Ctrl+V DOWN, and Ctrl+V UP, as two separate calls.
-    ///
-    /// Split because the dwell between them is 300 ms of real time — see the
-    /// timing block in the parent module. Fused into one SendInput they would be
-    /// microseconds apart, which is what loses the paste in applications that
-    /// read the clipboard asynchronously after seeing the keystroke.
-    ///
-    /// The ORDER matches `nut.keyboard.pressKey(LeftControl, V)` and
-    /// `releaseKey(LeftControl, V)`: control first in both directions, not
-    /// reversed on release. Releasing Ctrl before V generates no character —
-    /// key-up never does — so it is safe, and matching it keeps this identical
-    /// to what the Electron build has been sending for its whole life.
-    pub fn press_paste_down() -> bool {
-        send_combo(false)
+    /// The modifier keys that are down right now, each as its own left or right
+    /// virtual key.
+    pub fn held_modifiers() -> Vec<u16> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        super::MODIFIERS
+            .iter()
+            .map(|(vk, _)| *vk)
+            .filter(|vk| unsafe { GetAsyncKeyState(*vk as i32) } < 0)
+            .collect()
     }
 
-    pub fn press_paste_up() -> bool {
-        send_combo(true)
-    }
-
-    fn send_combo(up: bool) -> bool {
+    /// Send key events, `(virtual key, is a release)`, as ONE `SendInput`.
+    ///
+    /// One call, because Windows puts the events of a single call into the input
+    /// stream back to back: nothing the person presses, and no key that repeats
+    /// because it is held, can land between a modifier being let go and the key
+    /// that must not see it.
+    ///
+    /// Ctrl+V DOWN and Ctrl+V UP are still two separate calls of this, because
+    /// the dwell between them is 300 ms of real time — see the timing block in
+    /// the parent module. Fused into one they would be microseconds apart, which
+    /// is what loses the paste in applications that read the clipboard
+    /// asynchronously after seeing the keystroke.
+    pub fn send_keys(events: &[(u16, bool)]) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-            VK_CONTROL, VK_V,
         };
-        let mk = |vk: VIRTUAL_KEY| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let mut ev = [mk(VK_CONTROL), mk(VK_V)];
-        unsafe {
-            SendInput(&mut ev, std::mem::size_of::<INPUT>() as i32) == ev.len() as u32
+        if events.is_empty() {
+            return true;
         }
-    }
-
-    /// A single virtual key, pressed and released.
-    pub fn press_vk(vk: u16) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        };
-        unsafe {
-            let mk = |up: bool| INPUT {
+        let ev: Vec<INPUT> = events
+            .iter()
+            .map(|(vk, up)| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(vk),
+                        wVk: VIRTUAL_KEY(*vk),
                         wScan: 0,
-                        dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                        dwFlags: if *up { KEYEVENTF_KEYUP } else { Default::default() },
                         time: 0,
                         dwExtraInfo: 0,
                     },
                 },
-            };
-            let mut ev = [mk(false), mk(true)];
-            SendInput(&mut ev, std::mem::size_of::<INPUT>() as i32);
-        }
+            })
+            .collect();
+        unsafe { SendInput(ev.as_slice(), std::mem::size_of::<INPUT>() as i32) == ev.len() as u32 }
     }
 
     // ── The clipboard ────────────────────────────────────────────────────────
@@ -352,11 +334,86 @@ mod sys {
     pub fn focus(_hwnd: isize) -> bool { false }
     pub fn focused_control(_hwnd: isize) -> Option<(isize, String)> { None }
     pub fn is_fullscreen(_hwnd: isize) -> bool { false }
-    pub fn press_paste_down() -> bool { false }
-    pub fn press_paste_up() -> bool { false }
-    pub fn press_vk(_vk: u16) {}
+    pub fn held_modifiers() -> Vec<u16> { Vec::new() }
+    pub fn send_keys(_events: &[(u16, bool)]) -> bool { false }
     pub fn clipboard_read_text() -> Option<String> { None }
     pub fn clipboard_write_text(_text: &str) -> bool { false }
+}
+
+// ─── KEYS THE PERSON IS HOLDING ──────────────────────────────────────────────
+//
+// The paste is a synthetic Ctrl+V, and Windows judges a synthetic key together
+// with whatever is down at that instant. With Alt held it is Ctrl+Alt+V, with
+// Shift it is Ctrl+Shift+V, with the Windows key Win+Ctrl+V: three different
+// commands, none of them "paste". The first is also what desktop shortcuts are
+// given as a hotkey, and that is how this was found: on one machine Ctrl+Alt+V
+// ran a script that closes every WebView2 process, this app's windows among
+// them, so a sentence that landed while Alt was down took SpaleVoice with it —
+// the pill stopped answering and the settings window went blank.
+//
+// So the modifiers that are in the way are let go first, in the same input
+// batch as the chord. They are NOT pressed again afterwards: only the logical
+// state of a key can be read here, and pressing one the person has meanwhile
+// released would leave it down for every program on the machine.
+
+/// Left and right of every modifier, with the name the log uses.
+const MODIFIERS: [(u16, &str); 8] = [
+    (0xA4, "Alt"),
+    (0xA5, "right Alt"),
+    (0xA0, "Shift"),
+    (0xA1, "right Shift"),
+    (0x5B, "Win"),
+    (0x5C, "right Win"),
+    (0xA2, "Ctrl"),
+    (0xA3, "right Ctrl"),
+];
+const VK_CONTROL: u16 = 0x11;
+const VK_V: u16 = 0x56;
+
+fn is_ctrl(vk: u16) -> bool {
+    matches!(vk, 0xA2 | 0xA3)
+}
+
+/// What has to be let go before Ctrl+V: everything held except Ctrl, which is
+/// half of the chord already. (AltGr arrives as right Alt plus a Ctrl of its
+/// own; letting go of the Alt half is all it takes.)
+fn in_the_way_of_paste(held: &[u16]) -> Vec<u16> {
+    held.iter().copied().filter(|vk| !is_ctrl(*vk)).collect()
+}
+
+/// Paste-down, as `(virtual key, is a release)`: let go, then Ctrl, then V.
+///
+/// Control first in both directions, not reversed on release, which is what
+/// `nut.keyboard.pressKey(LeftControl, V)` and `releaseKey(LeftControl, V)`
+/// sent for the whole life of the Electron build. Releasing Ctrl before V
+/// generates no character — key-up never does — so it is safe.
+fn paste_down_keys(held: &[u16]) -> Vec<(u16, bool)> {
+    let mut keys: Vec<(u16, bool)> = in_the_way_of_paste(held).into_iter().map(|vk| (vk, true)).collect();
+    keys.push((VK_CONTROL, false));
+    keys.push((VK_V, false));
+    keys
+}
+
+fn paste_up_keys() -> [(u16, bool); 2] {
+    [(VK_CONTROL, true), (VK_V, true)]
+}
+
+/// Enter or Backspace on its own. Here Ctrl is in the way too: Ctrl+Enter sends
+/// a message in half the chat programs there are, and Ctrl+Backspace eats a
+/// whole word.
+fn tap_keys(held: &[u16], vk: u16) -> Vec<(u16, bool)> {
+    let mut keys: Vec<(u16, bool)> = held.iter().map(|m| (*m, true)).collect();
+    keys.push((vk, false));
+    keys.push((vk, true));
+    keys
+}
+
+/// The held keys by name, for the log: "Alt", "Alt + Shift".
+fn key_names(keys: &[u16]) -> String {
+    keys.iter()
+        .map(|vk| MODIFIERS.iter().find(|(m, _)| m == vk).map(|(_, name)| *name).unwrap_or("a key"))
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 // ─── THE TIMINGS, AND WHY THEY ARE CONSTANTS RATHER THAN ZERO ────────────────
@@ -469,10 +526,19 @@ pub fn inject_text(text: &str) -> InjectResult {
     std::thread::sleep(Duration::from_millis(CLIPBOARD_SETTLE_MS));
 
     std::thread::sleep(Duration::from_millis(KEY_AUTO_DELAY_MS));
-    let paste_down = sys::press_paste_down();
+    // Read at the last moment: what matters is what is down when V goes down.
+    let held = sys::held_modifiers();
+    let let_go = in_the_way_of_paste(&held);
+    if !let_go.is_empty() {
+        crate::logline(&format!(
+            "[inject] {} was held down; let go of it so the paste stays Ctrl+V",
+            key_names(&let_go)
+        ));
+    }
+    let paste_down = sys::send_keys(&paste_down_keys(&held));
     std::thread::sleep(Duration::from_millis(KEY_AUTO_DELAY_MS));
     // Always release, including after a partial key-down delivery.
-    let paste_up = sys::press_paste_up();
+    let paste_up = sys::send_keys(&paste_up_keys());
 
     std::thread::sleep(Duration::from_millis(POST_PASTE_MS));
     // Best effort: a clipboard we cannot reopen is not worth failing a paste
@@ -530,7 +596,7 @@ pub fn press_key(key: ControlKey, count: usize) {
     // Tapped rather than held: a cancelled dictation can be two hundred
     // characters, and a short gap still separates the presses.
     for i in 0..count {
-        sys::press_vk(vk);
+        sys::send_keys(&tap_keys(&sys::held_modifiers(), vk));
         if count > 1 && i + 1 < count {
             std::thread::sleep(Duration::from_millis(REPEAT_GAP_MS));
         }
@@ -679,6 +745,66 @@ pub fn target_title() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ALT: u16 = 0xA4;
+    const ALTGR: u16 = 0xA5;
+    const SHIFT: u16 = 0xA0;
+    const WIN: u16 = 0x5B;
+    const CTRL: u16 = 0xA2;
+    const RCTRL: u16 = 0xA3;
+
+    #[test]
+    fn with_nothing_held_the_paste_is_ctrl_then_v() {
+        assert_eq!(paste_down_keys(&[]), vec![(VK_CONTROL, false), (VK_V, false)]);
+        assert_eq!(paste_up_keys(), [(VK_CONTROL, true), (VK_V, true)]);
+    }
+
+    /// The freeze: Ctrl+V sent while Alt was down is Ctrl+Alt+V, the hotkey of a
+    /// desktop shortcut on the machine it was found on.
+    #[test]
+    fn a_held_alt_is_let_go_before_ctrl_goes_down() {
+        assert_eq!(paste_down_keys(&[ALT]), vec![(ALT, true), (VK_CONTROL, false), (VK_V, false)]);
+    }
+
+    #[test]
+    fn shift_and_win_are_in_the_way_of_a_paste_as_much_as_alt() {
+        let keys = paste_down_keys(&[SHIFT, WIN]);
+        assert_eq!(keys, vec![(SHIFT, true), (WIN, true), (VK_CONTROL, false), (VK_V, false)]);
+    }
+
+    #[test]
+    fn a_held_ctrl_is_left_alone_because_it_is_half_of_the_chord() {
+        assert_eq!(paste_down_keys(&[CTRL]), vec![(VK_CONTROL, false), (VK_V, false)]);
+        assert!(in_the_way_of_paste(&[CTRL, RCTRL]).is_empty());
+    }
+
+    /// AltGr reaches Windows as right Alt together with a Ctrl of its own.
+    #[test]
+    fn altgr_loses_its_alt_half_only() {
+        assert_eq!(in_the_way_of_paste(&[ALTGR, CTRL]), vec![ALTGR]);
+    }
+
+    #[test]
+    fn nothing_that_was_let_go_is_pressed_again() {
+        let down = paste_down_keys(&[ALT, SHIFT]);
+        let pressed: Vec<u16> = down.iter().chain(paste_up_keys().iter()).filter(|(_, up)| !up).map(|(vk, _)| *vk).collect();
+        assert_eq!(pressed, vec![VK_CONTROL, VK_V]);
+    }
+
+    /// Ctrl+Enter sends the message and Ctrl+Backspace deletes a word, so for a
+    /// single key Ctrl goes too.
+    #[test]
+    fn a_tap_lets_go_of_every_modifier_ctrl_included() {
+        assert_eq!(tap_keys(&[], 0x0D), vec![(0x0D, false), (0x0D, true)]);
+        assert_eq!(tap_keys(&[CTRL, SHIFT], 0x08), vec![(CTRL, true), (SHIFT, true), (0x08, false), (0x08, true)]);
+    }
+
+    #[test]
+    fn the_log_names_the_keys_that_were_held() {
+        assert_eq!(key_names(&[ALT]), "Alt");
+        assert_eq!(key_names(&[ALT, SHIFT]), "Alt + Shift");
+        assert_eq!(key_names(&[ALTGR, WIN]), "right Alt + Win");
+    }
 
     #[test]
     fn newlines_become_spaces_so_a_paste_never_submits_a_form() {
