@@ -899,6 +899,7 @@ ol.sv-mp-steps {
   white-space: nowrap;
 }
 .sv-mp-srv.sel:not(.on) .sv-mp-srv-name { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--sv-ink-faint); }
+.sv-mp-srv-add { margin-top: 10px; }
 .sv-mp-srv-head { font-size: 12.5px; font-weight: 500; color: var(--sv-ink); }
 
 .sv-mp > .sv-disc { border-top: 1px solid var(--sv-rule-soft); }

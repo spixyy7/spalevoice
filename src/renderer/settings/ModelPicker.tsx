@@ -280,7 +280,7 @@ export const ModelPicker: React.FC<{
       const k = keyDraft.trim();
       if (k) await window.spaleVoice.setServerKey(k, id);
       resetServerDrafts();
-      setEditing(makeActive ? null : id);
+      setEditing(null);
       await refreshConfig();
       await loadKeyIds();
       flash('ok', t(lang, 'settings.toast.saved.server'));
@@ -588,7 +588,7 @@ export const ModelPicker: React.FC<{
               <button
                 type="button"
                 className="sv-icon-btn"
-                onClick={() => { resetServerDrafts(); setEditing(x.id); }}
+                onClick={() => { resetServerDrafts(); setEditing(editing === x.id ? null : x.id); }}
                 title={t(lang, 'models.server.edit', { name })}
                 aria-label={t(lang, 'models.server.edit', { name })}
               ><Pencil size={13} /></button>
@@ -671,9 +671,6 @@ export const ModelPicker: React.FC<{
           {targetHasKey && (
             <button className="sv-btn danger" onClick={() => void removeServerKey()}>{t(lang, 'models.key.remove')}</button>
           )}
-          {servers.length > 0 && !isNew && (
-            <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing('new'); }}><Plus size={13} /> {t(lang, 'models.server.add')}</button>
-          )}
           {servers.length > 0 && editing !== null && (
             <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing(null); }}>{t(lang, 'action.cancel')}</button>
           )}
@@ -695,7 +692,12 @@ export const ModelPicker: React.FC<{
             </span>
           </div>
           {saved}
-          {fields}
+          {/* The fields open only for the pencil or for a new server. */}
+          {servers.length > 0 && editing === null ? (
+            <div className="sv-btnrow sv-mp-srv-add">
+              <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing('new'); }}><Plus size={13} /> {t(lang, 'models.server.add')}</button>
+            </div>
+          ) : fields}
         </div>
       );
 
