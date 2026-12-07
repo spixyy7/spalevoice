@@ -46,8 +46,9 @@ struct State {
     tail: Tail,
     /// True from the moment cancel fires until the engine closes the session.
     cancelled: bool,
-    /// The cancel accelerator, while it is held. See `arm_cancel`.
-    cancel_armed: Option<String>,
+    /// The cancel accelerators, while they are held; empty when none is. See
+    /// `arm_cancel`.
+    cancel_armed: Vec<String>,
 }
 
 // ─── What was just said ──────────────────────────────────────────────────────
@@ -395,56 +396,62 @@ pub fn register_all_hotkeys(app: &AppHandle) {
     // `unregister_all` took the cancel key with it. Forgetting that here would
     // leave a dictation that is already running with no way out, because arming
     // would believe it was still held.
-    state().lock().unwrap().cancel_armed = None;
+    state().lock().unwrap().cancel_armed.clear();
 
     let s = crate::config::settings();
-    let get = |k: &str| s.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+    let mode = s.get("recordingMode").and_then(serde_json::Value::as_str).unwrap_or("");
 
-    let record = get("hotkeyToggleRecord");
-    let mode = get("recordingMode");
+    // Each action can have several bindings, and every one of them is
+    // registered to do the same thing.
+    for record in crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")) {
+        // "Hold the hotkey while you speak" is what the recording mode has
+        // always promised, and on a mouse button it can finally be kept. A
+        // keyboard accelerator has no release event, so there it stays a
+        // toggle and `up` is simply never asked for. Decided per binding: a
+        // person with Ctrl+Alt+K and Mouse4 holds the button and taps the keys.
+        if mode == "hold" && crate::hotkeys::is_mouse_accelerator(&record) {
+            let a = app.clone();
+            let b = app.clone();
+            register(
+                app,
+                &record,
+                std::sync::Arc::new(move || hold_start(&a, Source::Hotkey)),
+                Some(std::sync::Arc::new(move || hold_stop(&b, Source::Hotkey))),
+            );
+        } else {
+            let a = app.clone();
+            register(
+                app,
+                &record,
+                std::sync::Arc::new(move || toggle(&a, Source::Hotkey)),
+                None,
+            );
+        }
+    }
 
-    // "Hold the hotkey while you speak" is what the recording mode has always
-    // promised, and on a mouse button it can finally be kept. A keyboard
-    // accelerator has no release event, so there it stays a toggle and `up` is
-    // simply never asked for.
-    if mode == "hold" && crate::hotkeys::is_mouse_accelerator(&record) {
+    for accel in crate::hotkeys::accelerators(s.get("hotkeyToggleCloud")) {
         let a = app.clone();
-        let b = app.clone();
         register(
             app,
-            &record,
-            std::sync::Arc::new(move || hold_start(&a, Source::Hotkey)),
-            Some(std::sync::Arc::new(move || hold_stop(&b, Source::Hotkey))),
-        );
-    } else {
-        let a = app.clone();
-        register(
-            app,
-            &record,
-            std::sync::Arc::new(move || toggle(&a, Source::Hotkey)),
+            &accel,
+            std::sync::Arc::new(move || {
+                let _ = crate::bubble::toggle(&a);
+            }),
             None,
         );
     }
-
-    let a = app.clone();
-    register(
-        app,
-        &get("hotkeyToggleCloud"),
-        std::sync::Arc::new(move || {
-            let _ = crate::bubble::toggle(&a);
-        }),
-        None,
-    );
-    let a = app.clone();
-    register(
-        app,
-        &get("hotkeyPauseResume"),
-        std::sync::Arc::new(move || {
-            let now = !paused();
-            set_paused(&a, now);
-        }),
-        None,
-    );
+    for accel in crate::hotkeys::accelerators(s.get("hotkeyPauseResume")) {
+        let a = app.clone();
+        register(
+            app,
+            &accel,
+            std::sync::Arc::new(move || {
+                let now = !paused();
+                set_paused(&a, now);
+            }),
+            None,
+        );
+    }
 
     if recording() {
         arm_cancel(app);
@@ -531,40 +538,42 @@ pub fn hotkey_registered(app: &AppHandle, accel: &str) -> bool {
 // while the person is talking and has no use for Escape anyway.
 
 fn arm_cancel(app: &AppHandle) {
-    if state().lock().unwrap().cancel_armed.is_some() {
+    if !state().lock().unwrap().cancel_armed.is_empty() {
         return;
     }
     let s = crate::config::settings();
-    let get = |k: &str| s.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-    let accel = get("hotkeyCancel").trim().to_string();
-    if accel.is_empty() {
-        return;
+    let taken: Vec<String> = ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume"]
+        .iter()
+        .flat_map(|k| crate::hotkeys::accelerators(s.get(*k)))
+        .collect();
+    let mut armed = Vec::new();
+    for accel in crate::hotkeys::accelerators(s.get("hotkeyCancel")) {
+        // Never steal a key that is already doing another job here:
+        // unregistering it afterwards would take the other binding down with it.
+        if taken.contains(&accel) {
+            crate::logline(&format!(
+                "[cancel] \"{accel}\" is already bound to something else — not arming"
+            ));
+            continue;
+        }
+        let a = app.clone();
+        let fire: Handler = std::sync::Arc::new(move || cancel(&a, "hotkey"));
+        if register(app, &accel, fire, None) {
+            armed.push(accel);
+        }
     }
-    // Never steal a key that is already doing another job here: unregistering it
-    // afterwards would take the other binding down with it.
-    if accel == get("hotkeyToggleRecord")
-        || accel == get("hotkeyToggleCloud")
-        || accel == get("hotkeyPauseResume")
-    {
-        crate::logline(&format!(
-            "[cancel] \"{accel}\" is already bound to something else — not arming"
-        ));
-        return;
-    }
-    let a = app.clone();
-    let fire: Handler = std::sync::Arc::new(move || cancel(&a, "hotkey"));
-    if register(app, &accel, fire, None) {
-        state().lock().unwrap().cancel_armed = Some(accel);
-    }
+    state().lock().unwrap().cancel_armed = armed;
 }
 
 fn disarm_cancel(app: &AppHandle) {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let Some(accel) = state().lock().unwrap().cancel_armed.take() else { return };
-    if crate::hotkeys::is_mouse_accelerator(&accel) {
-        crate::hotkeys::unregister_mouse(&accel);
-    } else if let Some(a) = to_plugin_accelerator(&accel) {
-        let _ = app.global_shortcut().unregister(a.as_str());
+    let armed = std::mem::take(&mut state().lock().unwrap().cancel_armed);
+    for accel in armed {
+        if crate::hotkeys::is_mouse_accelerator(&accel) {
+            crate::hotkeys::unregister_mouse(&accel);
+        } else if let Some(a) = to_plugin_accelerator(&accel) {
+            let _ = app.global_shortcut().unregister(a.as_str());
+        }
     }
 }
 

@@ -58,12 +58,17 @@ const MOCK = `
     outputMode: 'insert', pressEnterAfter: false, addSpaceAfter: true,
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
-    hotkeyToggleRecord: 'Control+Alt+K', hotkeyToggleCloud: 'Control+Alt+B', hotkeyPauseResume: '',
-    hotkeyCancel: 'Escape', cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
+    hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
+    hotkeyCancel: ['Escape'], cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
     pauseOnFullscreen: false, paused: false,
   };
   const qs = new URLSearchParams(location.search);
+  // ?hotkeys=several — actions with more than one shortcut each.
+  if (qs.get('hotkeys') === 'several') {
+    settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
+    settings.hotkeyCancel = ['Escape', 'Mouse5'];
+  }
   // ?keys=none|openai|eleven|both — which API keys are saved (default openai).
   // Saving or removing one in the window flips it, so the model page can be
   // driven through "paste a key, and it becomes the model in use".
@@ -180,6 +185,7 @@ const MOCK = `
       { id: 'h3', ts: Date.now() - 26 * 3600_000, chars: 44, lang: 'en', text: 'Let me know when the build is green again.' },
     ] : [],
     patchSettings: async (p) => Object.assign({}, Object.assign(settings, p)),
+    setHotkey: async (list, key = 'hotkeyToggleRecord') => { settings[key] = list; return { ok: true }; },
     onSettingsChanged: off,
     getConfig: async () => config(),
     onConfigChanged: off,

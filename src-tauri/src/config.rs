@@ -133,11 +133,11 @@ pub fn default_settings() -> Value {
         "pressEnterAfter": false,
         "addSpaceAfter": true,
         "desktopNotification": false,
-        // Hotkeys
-        "hotkeyToggleRecord": DEFAULT_HOTKEY,
-        "hotkeyToggleCloud": "",
-        "hotkeyPauseResume": "",
-        "hotkeyCancel": "Escape",
+        // Hotkeys: each one a list, since an action can have several.
+        "hotkeyToggleRecord": [DEFAULT_HOTKEY],
+        "hotkeyToggleCloud": [],
+        "hotkeyPauseResume": [],
+        "hotkeyCancel": ["Escape"],
         // History
         "saveHistory": true,
         // App behavior
@@ -514,7 +514,7 @@ pub fn migrate(raw: &Value) -> Value {
         }
     }
     if s.get("hotkey").map(|v| v.is_string()).unwrap_or(false)
-        && !truthy(s.get("hotkeyToggleRecord"))
+        && crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")).is_empty()
     {
         if let Some(v) = s.get("hotkey") {
             merged.insert("hotkeyToggleRecord".to_string(), v.clone());
@@ -626,17 +626,27 @@ pub fn migrate(raw: &Value) -> Value {
         merged.insert("serverId".to_string(), json!("s1"));
     }
     merged.insert("servers".to_string(), Value::Array(servers));
-    if !truthy(merged.get("hotkeyToggleRecord")) {
-        merged.insert("hotkeyToggleRecord".to_string(), json!(DEFAULT_HOTKEY));
+    // Every hotkey is a list of bindings, any of which does the job. A config
+    // written before that holds one string per action, which becomes a list of
+    // one. Recording always keeps at least one: without it the app has no way
+    // to be started from the keyboard at all.
+    let record = crate::hotkeys::accelerators(merged.get("hotkeyToggleRecord"));
+    merged.insert(
+        "hotkeyToggleRecord".to_string(),
+        if record.is_empty() { json!([DEFAULT_HOTKEY]) } else { json!(record) },
+    );
+    for key in ["hotkeyToggleCloud", "hotkeyPauseResume"] {
+        let list = crate::hotkeys::accelerators(merged.get(key));
+        merged.insert(key.to_string(), json!(list));
     }
-    // Unlike the other hotkeys, an empty cancel key is not "off" by choice — it is
-    // a config written before this setting existed. Escape is the default because
-    // it is the key everybody already presses to mean no. So the test is for a
-    // STRING, not for a truthy one: somebody who cleared the field on purpose
-    // keeps it cleared.
-    if !merged.get("hotkeyCancel").map(|v| v.is_string()).unwrap_or(false) {
-        merged.insert("hotkeyCancel".to_string(), json!("Escape"));
-    }
+    // Unlike the other hotkeys, a cancel key that is not there is not "off" by
+    // choice — it is a config written before this setting existed. Escape is the
+    // default because it is the key everybody already presses to mean no. So
+    // the test is for a string or a list, not for a non-empty one: somebody who
+    // cleared it on purpose keeps it cleared.
+    let cancel = crate::hotkeys::accelerator_list(merged.get("hotkeyCancel"))
+        .unwrap_or_else(|| vec!["Escape".to_string()]);
+    merged.insert("hotkeyCancel".to_string(), json!(cancel));
     let sensitivity_ok = merged
         .get("micSensitivity")
         .and_then(|v| v.as_str())
@@ -876,11 +886,12 @@ pub fn model() -> String {
     env_var("SPALEVOICE_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_string())
 }
 
-/// The record hotkey, as an Electron accelerator string.
+/// The record hotkey, as an Electron accelerator string: the first of its
+/// bindings, which is the one the app names when it tells somebody what to press.
 pub fn hotkey() -> String {
     let s = load_settings(false);
-    if truthy(s.get("hotkeyToggleRecord")) {
-        return js_string(s.get("hotkeyToggleRecord"));
+    if let Some(first) = crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")).into_iter().next() {
+        return first;
     }
     env_var("SPALEVOICE_HOTKEY").unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
@@ -1240,7 +1251,7 @@ pub fn set_model(model: &str) {
 
 pub fn set_hotkey(accelerator: &str) {
     let a = if accelerator.is_empty() { DEFAULT_HOTKEY } else { accelerator };
-    patch_settings(&json!({ "hotkeyToggleRecord": a }));
+    patch_settings(&json!({ "hotkeyToggleRecord": [a] }));
 }
 
 pub fn set_mic(mic_id: &str) {
@@ -1481,7 +1492,10 @@ mod tests {
             let out = migrate(&raw);
             assert_eq!(out["noiseSuppression"], json!("off"), "{raw}");
             assert!(truthy(out.get("model")), "a model is always set: {raw}");
-            assert!(truthy(out.get("hotkeyToggleRecord")), "a record hotkey is always set: {raw}");
+            assert!(
+                !crate::hotkeys::accelerators(out.get("hotkeyToggleRecord")).is_empty(),
+                "a record hotkey is always set: {raw}"
+            );
         }
     }
 
@@ -1493,7 +1507,10 @@ mod tests {
         assert_eq!(out["removeFillers"], json!(false));
         assert_eq!(out["autoPunctuation"], json!(true));
         assert_eq!(out["language"], json!("sr"));
-        assert_eq!(out["hotkeyToggleRecord"], json!(DEFAULT_HOTKEY));
+        assert_eq!(out["hotkeyToggleRecord"], json!([DEFAULT_HOTKEY]));
+        assert_eq!(out["hotkeyToggleCloud"], json!([]));
+        assert_eq!(out["hotkeyPauseResume"], json!([]));
+        assert_eq!(out["hotkeyCancel"], json!(["Escape"]));
         assert_eq!(out["model"], json!(DEFAULT_MODEL));
         assert_eq!(out["serverUrl"], json!(""));
         assert_eq!(out["serverModel"], json!(""));
@@ -1543,16 +1560,45 @@ mod tests {
     fn an_empty_cancel_hotkey_is_kept_but_a_missing_one_becomes_escape() {
         // Cleared on purpose stays cleared; never written at all gets Escape,
         // because that is a config from before the setting existed.
-        assert_eq!(migrate(&json!({ "hotkeyCancel": "" }))["hotkeyCancel"], json!(""));
-        assert_eq!(migrate(&json!({}))["hotkeyCancel"], json!("Escape"));
-        assert_eq!(migrate(&json!({ "hotkeyCancel": null }))["hotkeyCancel"], json!("Escape"));
+        assert_eq!(migrate(&json!({ "hotkeyCancel": "" }))["hotkeyCancel"], json!([]));
+        assert_eq!(migrate(&json!({ "hotkeyCancel": [] }))["hotkeyCancel"], json!([]));
+        assert_eq!(migrate(&json!({}))["hotkeyCancel"], json!(["Escape"]));
+        assert_eq!(migrate(&json!({ "hotkeyCancel": null }))["hotkeyCancel"], json!(["Escape"]));
+    }
+
+    #[test]
+    fn a_hotkey_saved_as_one_string_becomes_a_list_of_one() {
+        // config.json from before an action could have several shortcuts.
+        let out = migrate(&json!({
+            "hotkeyToggleRecord": "Control+Alt+J",
+            "hotkeyToggleCloud": "Control+Alt+B",
+            "hotkeyPauseResume": "",
+            "hotkeyCancel": "F8",
+        }));
+        assert_eq!(out["hotkeyToggleRecord"], json!(["Control+Alt+J"]));
+        assert_eq!(out["hotkeyToggleCloud"], json!(["Control+Alt+B"]));
+        assert_eq!(out["hotkeyPauseResume"], json!([]));
+        assert_eq!(out["hotkeyCancel"], json!(["F8"]));
+    }
+
+    #[test]
+    fn several_bindings_for_one_action_are_kept_in_order_once_each() {
+        let out = migrate(&json!({
+            "hotkeyToggleRecord": ["Control+Alt+K", "Mouse4", "Control+Alt+K", ""],
+            "hotkeyCancel": ["Escape", "Mouse5"],
+        }));
+        assert_eq!(out["hotkeyToggleRecord"], json!(["Control+Alt+K", "Mouse4"]));
+        assert_eq!(out["hotkeyCancel"], json!(["Escape", "Mouse5"]));
+        // Recording is never left without a shortcut.
+        assert_eq!(migrate(&json!({ "hotkeyToggleRecord": [] }))["hotkeyToggleRecord"], json!([DEFAULT_HOTKEY]));
+        assert_eq!(migrate(&json!({ "hotkeyToggleCloud": 5 }))["hotkeyToggleCloud"], json!([]));
     }
 
     #[test]
     fn the_legacy_flat_prefs_are_read_under_their_old_names() {
         let out = migrate(&json!({ "lang": "en", "hotkey": "Control+Shift+D" }));
         assert_eq!(out["language"], json!("en"));
-        assert_eq!(out["hotkeyToggleRecord"], json!("Control+Shift+D"));
+        assert_eq!(out["hotkeyToggleRecord"], json!(["Control+Shift+D"]));
         // And an EMPTY new-style value is falsy, so the old one still wins —
         // which is what the very first build wrote.
         let empty = migrate(&json!({ "lang": "zh", "language": "" }));

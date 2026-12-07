@@ -3388,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "spalevoice-shell"
-version = "1.15.21"
+version = "1.15.22"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",

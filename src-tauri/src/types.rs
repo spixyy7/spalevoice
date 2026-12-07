@@ -633,13 +633,14 @@ pub struct UserSettings {
     pub desktop_notification: bool,
 
     // ── Hotkeys ──
-    pub hotkey_toggle_record: String,
-    pub hotkey_toggle_cloud: String,
-    pub hotkey_pause_resume: String,
+    // Each a list: an action can have several shortcuts, any of which does it.
+    pub hotkey_toggle_record: Vec<String>,
+    pub hotkey_toggle_cloud: Vec<String>,
+    pub hotkey_pause_resume: Vec<String>,
     /// Throw away the dictation in progress. Unlike the other three this one is
     /// held ONLY while recording — it defaults to Escape, and a global Escape
     /// the rest of the time would eat every dialog the person tries to close.
-    pub hotkey_cancel: String,
+    pub hotkey_cancel: Vec<String>,
 
     // ── History ──
     pub save_history: bool,
@@ -766,10 +767,10 @@ impl Default for UserSettings {
             add_space_after: true,
             desktop_notification: false,
             // Hotkeys
-            hotkey_toggle_record: DEFAULT_HOTKEY.to_string(),
-            hotkey_toggle_cloud: String::new(),
-            hotkey_pause_resume: String::new(),
-            hotkey_cancel: "Escape".to_string(),
+            hotkey_toggle_record: vec![DEFAULT_HOTKEY.to_string()],
+            hotkey_toggle_cloud: Vec::new(),
+            hotkey_pause_resume: Vec::new(),
+            hotkey_cancel: vec!["Escape".to_string()],
             // History
             save_history: true,
             // App behavior
@@ -879,10 +880,18 @@ impl<'de> Deserialize<'de> for UserSettings {
         take(&mut raw, "addSpaceAfter", &mut s.add_space_after);
         take(&mut raw, "desktopNotification", &mut s.desktop_notification);
 
-        take(&mut raw, "hotkeyToggleRecord", &mut s.hotkey_toggle_record);
-        take(&mut raw, "hotkeyToggleCloud", &mut s.hotkey_toggle_cloud);
-        take(&mut raw, "hotkeyPauseResume", &mut s.hotkey_pause_resume);
-        take(&mut raw, "hotkeyCancel", &mut s.hotkey_cancel);
+        // Not `take`: a hotkey saved before an action could have several is one
+        // string, and that string is a list of one, not a value to throw away.
+        for (key, slot) in [
+            ("hotkeyToggleRecord", &mut s.hotkey_toggle_record),
+            ("hotkeyToggleCloud", &mut s.hotkey_toggle_cloud),
+            ("hotkeyPauseResume", &mut s.hotkey_pause_resume),
+            ("hotkeyCancel", &mut s.hotkey_cancel),
+        ] {
+            if let Some(list) = crate::hotkeys::accelerator_list(raw.remove(key).as_ref()) {
+                *slot = list;
+            }
+        }
 
         take(&mut raw, "saveHistory", &mut s.save_history);
 
@@ -952,10 +961,10 @@ mod tests {
         assert!(!d.press_enter_after);
         assert!(d.add_space_after);
         assert!(!d.desktop_notification);
-        assert_eq!(d.hotkey_toggle_record, "Control+Alt+K");
-        assert_eq!(d.hotkey_toggle_cloud, "");
-        assert_eq!(d.hotkey_pause_resume, "");
-        assert_eq!(d.hotkey_cancel, "Escape");
+        assert_eq!(d.hotkey_toggle_record, vec!["Control+Alt+K"]);
+        assert!(d.hotkey_toggle_cloud.is_empty());
+        assert!(d.hotkey_pause_resume.is_empty());
+        assert_eq!(d.hotkey_cancel, vec!["Escape"]);
         assert!(d.save_history);
         assert_eq!(d.ui_language, UiLang::En);
         assert!(!d.onboarded);
@@ -1051,10 +1060,10 @@ mod tests {
       "pressEnterAfter": true,
       "addSpaceAfter": false,
       "desktopNotification": true,
-      "hotkeyToggleRecord": "Control+Alt+J",
-      "hotkeyToggleCloud": "Control+Alt+B",
-      "hotkeyPauseResume": "Control+Alt+P",
-      "hotkeyCancel": "F8",
+      "hotkeyToggleRecord": ["Control+Alt+J", "Mouse4"],
+      "hotkeyToggleCloud": ["Control+Alt+B"],
+      "hotkeyPauseResume": ["Control+Alt+P"],
+      "hotkeyCancel": ["F8", "Mouse5"],
       "saveHistory": false,
       "uiLanguage": "sr",
       "onboarded": true,

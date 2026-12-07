@@ -254,7 +254,11 @@ pub fn dispatch(
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
         }
-        "setHotkey" => set_hotkey(app, &s(args, 0)),
+        "setHotkey" => set_hotkey(
+            app,
+            &crate::hotkeys::accelerators(args.first()),
+            args.get(1).and_then(Value::as_str).unwrap_or("hotkeyToggleRecord"),
+        ),
 
         "getSettings" => crate::config::settings(),
         "patchSettings" => {
@@ -748,27 +752,34 @@ fn set_cloud_enabled(app: &AppHandle, enabled: bool) {
     crate::tray::refresh(app);
 }
 
-/// A hotkey that will not register is put back rather than left broken.
-fn set_hotkey(app: &AppHandle, accel: &str) -> Value {
-    let previous = crate::config::settings()
-        .get("hotkeyToggleRecord")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+/// The bindings of one action, all of them at once. A binding that will not
+/// register puts the whole list back rather than leaving it broken.
+///
+/// Only the three actions that are held all the time can be checked this way:
+/// the cancel key is claimed only while somebody is dictating, so Settings
+/// saves it as a plain setting.
+fn set_hotkey(app: &AppHandle, accels: &[String], key: &str) -> Value {
+    if !["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume"].contains(&key) {
+        return json!({ "ok": false, "error": format!("\"{key}\" is not a hotkey that can be checked") });
+    }
+    if key == "hotkeyToggleRecord" && accels.is_empty() {
+        return json!({ "ok": false, "error": "Recording needs at least one shortcut" });
+    }
+    let previous = crate::config::settings().get(key).cloned().unwrap_or(json!([]));
 
-    crate::config::patch_settings(&json!({ "hotkeyToggleRecord": accel }));
+    crate::config::patch_settings(&json!({ key: accels }));
     crate::relay::register_all_hotkeys(app);
-    if crate::relay::hotkey_registered(app, accel) {
+    let Some(accel) = accels.iter().find(|a| !crate::relay::hotkey_registered(app, a)) else {
         crate::tray::refresh(app);
         crate::relay::broadcast_config(app);
         crate::relay::broadcast_settings(app);
         return json!({ "ok": true });
-    }
+    };
 
-    // Restore the previous WORKING hotkey. Leaving the new one in place would
-    // mean a person who typed something the OS refuses ends up with no hotkey at
-    // all and no way to tell.
-    crate::config::patch_settings(&json!({ "hotkeyToggleRecord": previous }));
+    // Restore the previous WORKING hotkeys. Leaving the new one in place would
+    // mean a person who typed something the OS refuses ends up with a shortcut
+    // that does nothing and no way to tell.
+    crate::config::patch_settings(&json!({ key: previous }));
     crate::relay::register_all_hotkeys(app);
     let why = if crate::hotkeys::is_mouse_accelerator(accel) && !cfg!(windows) {
         "mouse buttons can only be used as hotkeys on Windows"

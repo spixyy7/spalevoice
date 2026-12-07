@@ -59,6 +59,19 @@ export function parseAccelerator(accel: string): ParsedAccelerator | null {
   return { mods, key };
 }
 
+/** Whether two accelerators are the same binding, however each was spelled:
+ *  "Control+Alt+K", "Alt+Ctrl+K" and "CmdOrCtrl+Alt+k" all are. An action may
+ *  have several bindings, and no binding may belong to two actions, so this is
+ *  how Settings tells a new one from one it already has. */
+export function sameAccelerator(a: string, b: string): boolean {
+  const pa = parseAccelerator(a);
+  const pb = parseAccelerator(b);
+  if (!pa || !pb) return a === b;
+  return pa.key.toLowerCase() === pb.key.toLowerCase()
+    && pa.mods.length === pb.mods.length
+    && pa.mods.every((m) => pb.mods.includes(m));
+}
+
 function isMouseKey(key: string): key is MouseButton {
   return (MOUSE_BUTTONS as readonly string[]).includes(key);
 }

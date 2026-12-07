@@ -87,6 +87,36 @@ fn is_mouse_key(key: &str) -> bool {
     MOUSE_BUTTONS.contains(&key)
 }
 
+/// Every binding of one action, read from its setting.
+///
+/// An action can have several shortcuts, any of which does the job, so each
+/// setting is a list. A config.json written before that holds one string, and
+/// that string is a list of one ("" is a list of none). Blanks go and a
+/// binding named twice counts once, so registering the list never claims the
+/// same accelerator twice. Anything that is neither text nor a list of text
+/// reads as no bindings; `None` is for the caller, which knows the default.
+pub fn accelerator_list(v: Option<&serde_json::Value>) -> Option<Vec<String>> {
+    use serde_json::Value;
+    let raw: Vec<&str> = match v? {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    let mut out: Vec<String> = Vec::new();
+    for a in raw {
+        let a = a.trim();
+        if !a.is_empty() && !out.iter().any(|o| o == a) {
+            out.push(a.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// The same, for a caller that has no default to offer: no bindings.
+pub fn accelerators(v: Option<&serde_json::Value>) -> Vec<String> {
+    accelerator_list(v).unwrap_or_default()
+}
+
 /// Whether this binding goes to the poller instead of the global-shortcut plugin.
 pub fn is_mouse_accelerator(accel: &str) -> bool {
     parse_accelerator(accel).is_some_and(|p| is_mouse_key(&p.key))
@@ -390,6 +420,21 @@ mod tests {
     fn a_modifier_named_twice_is_recorded_once() {
         let p = parse_accelerator("Control+Ctrl+Mouse4").unwrap();
         assert_eq!(p.mods, vec![Modifier::Control]);
+    }
+
+    #[test]
+    fn a_binding_written_as_one_string_is_a_list_of_one() {
+        use serde_json::json;
+        let list = |v: serde_json::Value| accelerator_list(Some(&v));
+        assert_eq!(list(json!("Control+Alt+K")), Some(vec!["Control+Alt+K".to_string()]));
+        assert_eq!(list(json!("")), Some(vec![]));
+        assert_eq!(
+            list(json!(["Control+Alt+K", " Mouse4 ", "", "Control+Alt+K", 7])),
+            Some(vec!["Control+Alt+K".to_string(), "Mouse4".to_string()])
+        );
+        assert_eq!(list(json!(null)), None);
+        assert_eq!(accelerator_list(None), None);
+        assert!(accelerators(Some(&json!({ "a": 1 }))).is_empty());
     }
 
     #[test]

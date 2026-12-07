@@ -19,6 +19,7 @@ import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
+  sameAccelerator,
 } from '../../shared/hotkeys';
 import './settings.css';
 import { ModelPicker, CLOUD_MODELS, DEFAULT_MODEL, ENGINE_ID, apiStatusKey, modelReady } from './ModelPicker';
@@ -292,25 +293,33 @@ const HotkeyField: React.FC<{
   onCapture: (accel: string) => void;
   error?: string;
   lang: UiLang;
-}> = ({ value, onCapture, error, lang }) => {
-  const [capturing, setCapturing] = useState(false);
+  /** Opened by "Add shortcut": listening from the start, and gone again
+   *  (`onCancel`) if Esc is pressed or the focus moves on. */
+  fresh?: boolean;
+  onCancel?: () => void;
+}> = ({ value, onCapture, error, lang, fresh, onCancel }) => {
+  const [capturing, setCapturing] = useState(!!fresh);
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (fresh) ref.current?.focus(); }, [fresh]);
   // Why the last press was not taken ("middle click needs a modifier"). Said
   // here rather than by main, because the field has to keep capturing and let
   // the person simply try again.
   const [refused, setRefused] = useState('');
   const stop = () => { setCapturing(false); setRefused(''); };
+  const cancel = () => { stop(); onCancel?.(); };
   const shown = error || refused;
   return (
     <div className="sv-hotkey-wrap">
       <button
+        ref={ref}
         type="button"
         className={`sv-hotkey${capturing ? ' capturing' : ''}${shown ? ' has-error' : ''}`}
         onClick={() => { setCapturing(true); setRefused(''); }}
-        onBlur={stop}
+        onBlur={cancel}
         onKeyDown={(e) => {
           if (!capturing) return;
           e.preventDefault();
-          if (e.key === 'Escape') { stop(); return; }
+          if (e.key === 'Escape') { cancel(); return; }
           const accel = toAccelerator(e);
           if (accel) { stop(); onCapture(accel); }
         }}
@@ -336,6 +345,98 @@ const HotkeyField: React.FC<{
           : prettyAccel(value)}
       </button>
       {shown && <span className="sv-hotkey-err"><AlertTriangle size={12} /> {shown}</span>}
+    </div>
+  );
+};
+
+// ─── Several shortcuts for one action ────────────────────────────────────────
+// Every binding in the list does the same thing. Each one is its own field —
+// click it to press a replacement — with an × beside it, and "Add shortcut"
+// opens one more field under the rest. The × column is kept even where there
+// is nothing to remove, so the fields of every row stand in one line.
+
+type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel';
+
+const HOTKEY_LABEL: Record<HotkeyKey, string> = {
+  hotkeyToggleRecord: 'settings.hotkey.record.label',
+  hotkeyToggleCloud: 'settings.hotkey.bubble.label',
+  hotkeyPauseResume: 'settings.hotkey.pause.label',
+  hotkeyCancel: 'settings.hotkey.cancel.label',
+};
+
+const HotkeyList: React.FC<{
+  lang: UiLang;
+  values: string[];
+  /** Saves the new list; answers why it was refused, or null. */
+  onChange: (next: string[]) => Promise<string | null>;
+  /** The name of another action that already has this binding, or null. */
+  usedBy: (accel: string) => string | null;
+  /** Recording keeps at least one shortcut, so its last one has no ×. */
+  keepOne?: boolean;
+  /** More links beside "Add shortcut". */
+  children?: React.ReactNode;
+}> = ({ lang, values, onChange, usedBy, keepOne, children }) => {
+  const [adding, setAdding] = useState(false);
+  const [err, setErr] = useState('');
+  const save = async (next: string[]) => {
+    setErr('');
+    const why = await onChange(next);
+    if (why) setErr(why);
+  };
+  /** A press captured by the field at `at`, or by a new field (null). */
+  const take = (accel: string, at: number | null) => {
+    setAdding(false);
+    setErr('');
+    // Already one of this action's shortcuts: there is nothing to add.
+    if (values.some((v) => sameAccelerator(v, accel))) return;
+    const other = usedBy(accel);
+    if (other) { setErr(t(lang, 'settings.hotkey.used', { action: other })); return; }
+    void save(at === null ? [...values, accel] : values.map((v, i) => (i === at ? accel : v)));
+  };
+  const removable = !keepOne || values.length > 1;
+  const showAdd = values.length > 0 && !adding;
+  return (
+    <div className="sv-hotkey-list">
+      {values.map((v, i) => (
+        <React.Fragment key={v}>
+          <HotkeyField lang={lang} value={v} onCapture={(a) => take(a, i)} />
+          {removable ? (
+            <button
+              type="button"
+              className="sv-icon-btn danger"
+              title={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
+              aria-label={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
+              onClick={() => void save(values.filter((_, j) => j !== i))}
+            >
+              <X size={14} />
+            </button>
+          ) : <span aria-hidden="true" />}
+        </React.Fragment>
+      ))}
+      {/* No shortcut yet: the empty field is the way to add the first one. */}
+      {(values.length === 0 || adding) && (
+        <>
+          <HotkeyField
+            lang={lang}
+            value=""
+            fresh={adding}
+            onCapture={(a) => take(a, null)}
+            onCancel={adding ? () => setAdding(false) : undefined}
+          />
+          <span aria-hidden="true" />
+        </>
+      )}
+      {(showAdd || children) && (
+        <div className="sv-hotkey-more">
+          {children}
+          {showAdd && (
+            <button type="button" className="sv-link sv-hotkey-reset" onClick={() => { setErr(''); setAdding(true); }}>
+              {t(lang, 'settings.hotkey.add')}
+            </button>
+          )}
+        </div>
+      )}
+      {err && <span className="sv-hotkey-err sv-hotkey-list-err"><AlertTriangle size={12} /> {err}</span>}
     </div>
   );
 };
@@ -376,7 +477,6 @@ export const SettingsApp: React.FC = () => {
   // does not forget what the download was for.
   const [pickedModel, setPickedModel] = useState<string | null>(null);
   const triedModel = useRef<string | null>(null);
-  const [hotkeyErr, setHotkeyErr] = useState('');
   // The vocabulary box is free text — held locally while typing and persisted on
   // blur, so we aren't writing config.json on every keystroke.
   const [vocabDraft, setVocabDraft] = useState('');
@@ -651,16 +751,25 @@ export const SettingsApp: React.FC = () => {
     try { on ? window.spaleVoice.showCloud() : window.spaleVoice.hideCloud(); } catch { /* noop */ }
   }, [patch]);
 
-  const onSetRecordHotkey = useCallback(async (accel: string) => {
-    setHotkeyErr('');
+  /** The shortcuts of one action, saved together. The three that are held all
+   *  the time go through the host, which registers every one of them and puts
+   *  the old list back if the OS refuses one; the cancel key is only held
+   *  while dictating, so it is saved as it is. Answers why it was refused. */
+  const setHotkeys = useCallback(async (key: HotkeyKey, next: string[]): Promise<string | null> => {
+    if (key === 'hotkeyCancel') {
+      await patch({ hotkeyCancel: next });
+      return null;
+    }
     try {
-      const r = await window.spaleVoice.setHotkey(accel);
-      if (r.ok) {
-        setSettings((p) => (p ? { ...p, hotkeyToggleRecord: accel } : p));
-        flash('ok', t(uiLang, 'settings.hotkey.saved', { combo: prettyAccel(accel) }));
-      } else { setHotkeyErr(r.error || t(uiLang, 'settings.hotkey.taken')); }
-    } catch { setHotkeyErr(t(uiLang, 'settings.hotkey.failed')); }
-  }, [flash, uiLang]);
+      const r = await window.spaleVoice.setHotkey(next, key);
+      if (!r.ok) return r.error || t(uiLang, 'settings.hotkey.taken');
+      setSettings((p) => (p ? { ...p, [key]: next } : p));
+      if (key === 'hotkeyToggleRecord') {
+        flash('ok', t(uiLang, 'settings.hotkey.saved', { combo: next.map(prettyAccel).join(', ') }));
+      }
+      return null;
+    } catch { return t(uiLang, 'settings.hotkey.failed'); }
+  }, [flash, patch, uiLang]);
 
   /** Read the snapshot again after a key was saved or removed: it is the only
    *  thing that says whether the selected model can run now. */
@@ -774,7 +883,15 @@ export const SettingsApp: React.FC = () => {
   const searching = query.trim().length > 0;
   const on = (id: PageId) => searching || page === id;
   const pageNow = PAGES.find((p) => p.id === page) ?? PAGES[0];
-  const combo = prettyAccel(s.hotkeyToggleRecord);
+  // The first of the record shortcuts is the one the window names.
+  const combo = prettyAccel(s.hotkeyToggleRecord[0] ?? '');
+  // No binding may belong to two actions: the OS gives a key to one taker,
+  // and the cancel key would not arm over another action's.
+  const usedBy = (self: HotkeyKey) => (accel: string): string | null => {
+    const other = (Object.keys(HOTKEY_LABEL) as HotkeyKey[])
+      .find((k) => k !== self && s[k].some((v) => sameAccelerator(v, accel)));
+    return other ? t(uiLang, HOTKEY_LABEL[other]) : null;
+  };
 
   // WHERE THE NEXT SENTENCE GOES. Decided from the same facts the host decides
   // from: which model is selected, which vendor that means (the host says, it
@@ -1287,29 +1404,28 @@ export const SettingsApp: React.FC = () => {
           <Row
             label={t(uiLang, 'settings.hotkey.record.label')}
             desc={t(uiLang, 'settings.hotkey.record.desc')}
-            keywords="hotkey shortcut mouse button mouse4 mouse5 side thumb middle click precica tastatura mis dugme bocno 鼠标 快捷键"
+            keywords="hotkey shortcut mouse button mouse4 mouse5 side thumb middle click several more another add precica tastatura mis dugme bocno vise dodaj 鼠标 快捷键 多个"
           >
-            <HotkeyField lang={uiLang} value={s.hotkeyToggleRecord} onCapture={(a) => void onSetRecordHotkey(a)} error={hotkeyErr} />
+            <HotkeyList lang={uiLang} values={s.hotkeyToggleRecord} keepOne usedBy={usedBy('hotkeyToggleRecord')} onChange={(next) => setHotkeys('hotkeyToggleRecord', next)} />
           </Row>
           <Row label={t(uiLang, 'settings.hotkey.bubble.label')} desc={t(uiLang, 'settings.hotkey.bubble.desc')}>
-            <HotkeyField lang={uiLang} value={s.hotkeyToggleCloud} onCapture={(a) => void patch({ hotkeyToggleCloud: a })} />
+            <HotkeyList lang={uiLang} values={s.hotkeyToggleCloud} usedBy={usedBy('hotkeyToggleCloud')} onChange={(next) => setHotkeys('hotkeyToggleCloud', next)} />
           </Row>
           <Row label={t(uiLang, 'settings.hotkey.pause.label')} desc={t(uiLang, 'settings.hotkey.pause.desc')}>
-            <HotkeyField lang={uiLang} value={s.hotkeyPauseResume} onCapture={(a) => void patch({ hotkeyPauseResume: a })} />
+            <HotkeyList lang={uiLang} values={s.hotkeyPauseResume} usedBy={usedBy('hotkeyPauseResume')} onChange={(next) => setHotkeys('hotkeyPauseResume', next)} />
           </Row>
           <Row
             label={t(uiLang, 'settings.hotkey.cancel.label')}
             desc={t(uiLang, 'settings.hotkey.cancel.desc')}
             keywords="cancel escape esc discard throw away undo otkazi ponisti prekid odustani 取消"
           >
-            <div className="sv-hotkey-stack">
-              <HotkeyField lang={uiLang} value={s.hotkeyCancel} onCapture={(a) => void patch({ hotkeyCancel: a })} />
-              {/* Escape cannot be typed into the field — pressing it there means
-                  "stop capturing" — so the way back to the default is a button. */}
-              {s.hotkeyCancel !== 'Escape' && (
-                <button className="sv-link sv-hotkey-reset" onClick={() => void patch({ hotkeyCancel: 'Escape' })}>{t(uiLang, 'settings.hotkey.escape')}</button>
+            <HotkeyList lang={uiLang} values={s.hotkeyCancel} usedBy={usedBy('hotkeyCancel')} onChange={(next) => setHotkeys('hotkeyCancel', next)}>
+              {/* Escape cannot be pressed into a field — pressing it there means
+                  "stop capturing" — so the way to it is a link. */}
+              {!s.hotkeyCancel.includes('Escape') && (
+                <button type="button" className="sv-link sv-hotkey-reset" onClick={() => void setHotkeys('hotkeyCancel', [...s.hotkeyCancel, 'Escape'])}>{t(uiLang, 'settings.hotkey.escape')}</button>
               )}
-            </div>
+            </HotkeyList>
           </Row>
           <p className="sv-foothint">{t(uiLang, 'settings.hotkey.foot')}</p>
         </Section>

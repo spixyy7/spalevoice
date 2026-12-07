@@ -299,13 +299,15 @@ export interface UserSettings {
   desktopNotification: boolean;
 
   // ── Hotkeys ──
-  hotkeyToggleRecord: string;
-  hotkeyToggleCloud: string;
-  hotkeyPauseResume: string;
+  // Each a list: an action can have several shortcuts, any of which does it.
+  // Recording always has at least one; the first is the one the app names.
+  hotkeyToggleRecord: string[];
+  hotkeyToggleCloud: string[];
+  hotkeyPauseResume: string[];
   /** Throw away the dictation in progress. Unlike the other three this one is
    *  held ONLY while recording — it defaults to Escape, and a global Escape the
    *  rest of the time would eat every dialog the person tries to close. */
-  hotkeyCancel: string;
+  hotkeyCancel: string[];
 
   // ── History ──
   saveHistory: boolean;
@@ -408,7 +410,13 @@ export interface SpaleVoiceApi {
   checkApiStatus: () => Promise<PublicConfig>;
   setKey: (key: string) => Promise<{ ok: boolean }>;
   clearKey: () => Promise<{ ok: boolean }>;
-  setHotkey: (accelerator: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Every binding of one action at once; a list the OS refuses is put back.
+   *  The cancel key is not one of them: it is only held while dictating, so
+   *  there is nothing to check it against until then. */
+  setHotkey: (
+    accelerators: string[],
+    key?: 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume',
+  ) => Promise<{ ok: boolean; error?: string }>;
   setModel: (model: string) => Promise<{ ok: boolean }>;
   setMic: (deviceId: string) => Promise<{ ok: boolean }>;
   onConfigChanged: (cb: (cfg: PublicConfig) => void) => () => void;

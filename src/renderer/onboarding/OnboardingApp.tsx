@@ -109,7 +109,8 @@ export const OnboardingApp: React.FC = () => {
       if (!alive) return;
       if (s.uiLanguage) setLang(s.uiLanguage);
       if (s.model) setModel(s.model);
-      if (s.hotkeyToggleRecord) setHotkey(s.hotkeyToggleRecord);
+      // The first of its shortcuts is the one the app names.
+      if (s.hotkeyToggleRecord?.[0]) setHotkey(s.hotkeyToggleRecord[0]);
       setInSetup(!s.onboarded);
     }).catch(() => {});
     void window.spaleVoice.getConfig().then((c) => {

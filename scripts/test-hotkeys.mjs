@@ -17,7 +17,7 @@ import './test-support.mjs';
 
 const {
   isMouseAccelerator, mouseAccelerator, mouseAcceleratorProblem,
-  mouseButtonFromEvent, parseAccelerator, prettyAccelerator,
+  mouseButtonFromEvent, parseAccelerator, prettyAccelerator, sameAccelerator,
 } = await import('../src/shared/hotkeys.ts');
 
 // ── Parsing ─────────────────────────────────────────────────────────────────
@@ -95,4 +95,14 @@ test('a binding reads as the thing you press', () => {
   assert.equal(prettyAccelerator('Mouse4'), 'Mouse 4');
   assert.equal(prettyAccelerator('Control+Mouse3'), 'Ctrl + Middle click');
   assert.equal(prettyAccelerator(''), '—');
+});
+
+// ── Several bindings per action ─────────────────────────────────────────────
+
+test('one binding is the same binding however it was spelled', () => {
+  assert.ok(sameAccelerator('Control+Alt+K', 'Alt+Control+K'));
+  assert.ok(sameAccelerator('CmdOrCtrl+Alt+k', 'Control+Alt+K'));
+  assert.ok(sameAccelerator('Mouse4', 'Mouse4'));
+  assert.ok(!sameAccelerator('Mouse4', 'Control+Mouse4'));
+  assert.ok(!sameAccelerator('Control+Alt+K', 'Control+Alt+J'));
 });
