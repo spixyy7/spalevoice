@@ -300,10 +300,15 @@ export interface UserSettings {
 
   // ── Hotkeys ──
   // Each a list: an action can have several shortcuts, any of which does it.
-  // Recording always has at least one; the first is the one the app names.
+  // A shortcut written `Double+…` fires on the second of two quick presses.
+  // The first record shortcut is the one the app names.
   hotkeyToggleRecord: string[];
   hotkeyToggleCloud: string[];
   hotkeyPauseResume: string[];
+  /** Start only, and stop only, apart from the toggle: start on Mouse 5 and
+   *  stop on Mouse 5 twice, so no single press can end a dictation. */
+  hotkeyStart: string[];
+  hotkeyStop: string[];
   /** Throw away the dictation in progress. Unlike the other three this one is
    *  held ONLY while recording — it defaults to Escape, and a global Escape the
    *  rest of the time would eat every dialog the person tries to close. */
@@ -415,8 +420,11 @@ export interface SpaleVoiceApi {
    *  there is nothing to check it against until then. */
   setHotkey: (
     accelerators: string[],
-    key?: 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume',
+    key?: 'hotkeyToggleRecord' | 'hotkeyStart' | 'hotkeyStop' | 'hotkeyToggleCloud' | 'hotkeyPauseResume',
   ) => Promise<{ ok: boolean; error?: string }>;
+  /** Let go of every hotkey while a shortcut field listens (true), and take
+   *  them back (false). The host takes them back on its own after 30 s. */
+  suspendHotkeys?: (on: boolean) => Promise<void>;
   setModel: (model: string) => Promise<{ ok: boolean }>;
   setMic: (deviceId: string) => Promise<{ ok: boolean }>;
   onConfigChanged: (cb: (cfg: PublicConfig) => void) => () => void;

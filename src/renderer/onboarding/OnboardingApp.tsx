@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, ArrowRight, ArrowLeft, KeyRound, Sparkles, X } from 'lucide-react';
 import { SpaleLogo } from '../components/SpaleLogo';
 import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
+import { prettyAccelerator } from '../../shared/hotkeys';
 import './onboarding.css';
 
 // ─── First run ───────────────────────────────────────────────────────────────
@@ -109,8 +110,10 @@ export const OnboardingApp: React.FC = () => {
       if (!alive) return;
       if (s.uiLanguage) setLang(s.uiLanguage);
       if (s.model) setModel(s.model);
-      // The first of its shortcuts is the one the app names.
-      if (s.hotkeyToggleRecord?.[0]) setHotkey(s.hotkeyToggleRecord[0]);
+      // The first of its shortcuts is the one the app names, drawn the way
+      // Settings draws it (Ctrl + Alt + K, 2× Mouse 5).
+      const first = s.hotkeyToggleRecord?.[0] ?? s.hotkeyStart?.[0];
+      if (first) setHotkey(prettyAccelerator(first));
       setInSetup(!s.onboarded);
     }).catch(() => {});
     void window.spaleVoice.getConfig().then((c) => {

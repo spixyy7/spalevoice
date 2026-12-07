@@ -19,7 +19,7 @@ import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
-  sameAccelerator,
+  sameAccelerator, sameKeys, doubleAccelerator, DOUBLE_PRESS_MS,
 } from '../../shared/hotkeys';
 import './settings.css';
 import { ModelPicker, CLOUD_MODELS, DEFAULT_MODEL, ENGINE_ID, apiStatusKey, modelReady } from './ModelPicker';
@@ -287,6 +287,17 @@ type MicPerm = 'granted' | 'denied' | 'prompt' | 'unknown';
 // ─── Hotkey capture field ────────────────────────────────────────────────────
 // The one control in the window that legitimately turns amber: while it is
 // capturing, it IS taking live input — the same thing the meter means.
+//
+// A press is held for a moment before it is taken: the same keys or button
+// again inside that moment make it a double press ("2× Mouse 5"). While the
+// field listens the host lets go of every hotkey, so the keys being taught
+// reach the field instead of doing their job.
+
+/** The host lets go of the hotkeys, or takes them back. An older host, or the
+ *  preview, has no such method; that only means the field hears less. */
+function suspendHotkeys(on: boolean): void {
+  Promise.resolve(window.spaleVoice.suspendHotkeys?.(on)).catch(() => { /* noop */ });
+}
 
 const HotkeyField: React.FC<{
   value: string;
@@ -301,12 +312,41 @@ const HotkeyField: React.FC<{
   const [capturing, setCapturing] = useState(!!fresh);
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (fresh) ref.current?.focus(); }, [fresh]);
+  useEffect(() => {
+    if (!capturing) return undefined;
+    suspendHotkeys(true);
+    return () => suspendHotkeys(false);
+  }, [capturing]);
+  // The first press, waiting to see whether a second one makes it a double.
+  // A ref for the logic, because a timer reads it; state for what is shown.
+  const pendingRef = useRef<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   // Why the last press was not taken ("middle click needs a modifier"). Said
   // here rather than by main, because the field has to keep capturing and let
   // the person simply try again.
   const [refused, setRefused] = useState('');
-  const stop = () => { setCapturing(false); setRefused(''); };
+  const stop = () => {
+    window.clearTimeout(timer.current);
+    pendingRef.current = null;
+    setPending(null);
+    setCapturing(false);
+    setRefused('');
+  };
   const cancel = () => { stop(); onCancel?.(); };
+  const commit = (accel: string) => { stop(); onCapture(accel); };
+  /** A press the field could take: the same keys again in time make it a
+   *  double press, otherwise it is taken as it is once the moment passes. */
+  const press = (accel: string) => {
+    window.clearTimeout(timer.current);
+    const first = pendingRef.current;
+    if (first && sameKeys(first, accel)) { commit(doubleAccelerator(accel)); return; }
+    pendingRef.current = accel;
+    setPending(accel);
+    setRefused('');
+    timer.current = window.setTimeout(() => commit(accel), DOUBLE_PRESS_MS);
+  };
   const shown = error || refused;
   return (
     <div className="sv-hotkey-wrap">
@@ -315,13 +355,16 @@ const HotkeyField: React.FC<{
         type="button"
         className={`sv-hotkey${capturing ? ' capturing' : ''}${shown ? ' has-error' : ''}`}
         onClick={() => { setCapturing(true); setRefused(''); }}
-        onBlur={cancel}
+        // A press already made is kept; only an empty listen is let go.
+        onBlur={() => { if (pendingRef.current) commit(pendingRef.current); else cancel(); }}
         onKeyDown={(e) => {
           if (!capturing) return;
           e.preventDefault();
+          // Holding the keys down repeats them; that is one press, not two.
+          if (e.repeat) return;
           if (e.key === 'Escape') { cancel(); return; }
           const accel = toAccelerator(e);
-          if (accel) { stop(); onCapture(accel); }
+          if (accel) press(accel);
         }}
         // The left button is how the field is opened in the first place, and is
         // never bindable — everything else on the mouse is fair game.
@@ -332,17 +375,18 @@ const HotkeyField: React.FC<{
           if (!button) return;
           const accel = mouseAccelerator(button, { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey });
           if (!accel) { setRefused(mouseAcceleratorProblem(button) ?? ''); return; }
-          stop();
-          onCapture(accel);
+          press(accel);
         }}
         // Otherwise binding the right button costs a context menu, and the side
         // buttons walk the window's history, on every attempt.
         onContextMenu={(e) => { if (capturing) e.preventDefault(); }}
         onAuxClick={(e) => { if (capturing) e.preventDefault(); }}
       >
-        {capturing
-          ? t(lang, MOUSE_HOTKEYS_OK ? 'settings.hotkey.capture.mouse' : 'settings.hotkey.capture.keys')
-          : prettyAccel(value)}
+        {pending
+          ? t(lang, 'settings.hotkey.again', { combo: prettyAccel(pending) })
+          : capturing
+            ? t(lang, MOUSE_HOTKEYS_OK ? 'settings.hotkey.capture.mouse' : 'settings.hotkey.capture.keys')
+            : prettyAccel(value)}
       </button>
       {shown && <span className="sv-hotkey-err"><AlertTriangle size={12} /> {shown}</span>}
     </div>
@@ -355,10 +399,14 @@ const HotkeyField: React.FC<{
 // opens one more field under the rest. The × column is kept even where there
 // is nothing to remove, so the fields of every row stand in one line.
 
-type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel';
+type HotkeyKey =
+  | 'hotkeyToggleRecord' | 'hotkeyStart' | 'hotkeyStop'
+  | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel';
 
 const HOTKEY_LABEL: Record<HotkeyKey, string> = {
   hotkeyToggleRecord: 'settings.hotkey.record.label',
+  hotkeyStart: 'settings.hotkey.start.label',
+  hotkeyStop: 'settings.hotkey.stop.label',
   hotkeyToggleCloud: 'settings.hotkey.bubble.label',
   hotkeyPauseResume: 'settings.hotkey.pause.label',
   hotkeyCancel: 'settings.hotkey.cancel.label',
@@ -371,11 +419,9 @@ const HotkeyList: React.FC<{
   onChange: (next: string[]) => Promise<string | null>;
   /** The name of another action that already has this binding, or null. */
   usedBy: (accel: string) => string | null;
-  /** Recording keeps at least one shortcut, so its last one has no ×. */
-  keepOne?: boolean;
   /** More links beside "Add shortcut". */
   children?: React.ReactNode;
-}> = ({ lang, values, onChange, usedBy, keepOne, children }) => {
+}> = ({ lang, values, onChange, usedBy, children }) => {
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState('');
   const save = async (next: string[]) => {
@@ -388,29 +434,27 @@ const HotkeyList: React.FC<{
     setAdding(false);
     setErr('');
     // Already one of this action's shortcuts: there is nothing to add.
-    if (values.some((v) => sameAccelerator(v, accel))) return;
+    if (values.some((v, i) => i !== at && sameAccelerator(v, accel))) return;
+    if (at !== null && values[at] === accel) return;
     const other = usedBy(accel);
     if (other) { setErr(t(lang, 'settings.hotkey.used', { action: other })); return; }
     void save(at === null ? [...values, accel] : values.map((v, i) => (i === at ? accel : v)));
   };
-  const removable = !keepOne || values.length > 1;
   const showAdd = values.length > 0 && !adding;
   return (
     <div className="sv-hotkey-list">
       {values.map((v, i) => (
         <React.Fragment key={v}>
           <HotkeyField lang={lang} value={v} onCapture={(a) => take(a, i)} />
-          {removable ? (
-            <button
-              type="button"
-              className="sv-icon-btn danger"
-              title={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
-              aria-label={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
-              onClick={() => void save(values.filter((_, j) => j !== i))}
-            >
-              <X size={14} />
-            </button>
-          ) : <span aria-hidden="true" />}
+          <button
+            type="button"
+            className="sv-icon-btn danger"
+            title={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
+            aria-label={t(lang, 'settings.hotkey.remove', { combo: prettyAccel(v) })}
+            onClick={() => void save(values.filter((_, j) => j !== i))}
+          >
+            <X size={14} />
+          </button>
         </React.Fragment>
       ))}
       {/* No shortcut yet: the empty field is the way to add the first one. */}
@@ -884,12 +928,17 @@ export const SettingsApp: React.FC = () => {
   const on = (id: PageId) => searching || page === id;
   const pageNow = PAGES.find((p) => p.id === page) ?? PAGES[0];
   // The first of the record shortcuts is the one the window names.
-  const combo = prettyAccel(s.hotkeyToggleRecord[0] ?? '');
-  // No binding may belong to two actions: the OS gives a key to one taker,
-  // and the cancel key would not arm over another action's.
+  const combo = prettyAccel(s.hotkeyToggleRecord[0] ?? s.hotkeyStart[0] ?? '');
+  // No binding may belong to two actions. A press and a double press of the
+  // same keys are two bindings, so start on Mouse 5 and stop on Mouse 5 twice
+  // is allowed — except against the cancel key, which only arms over keys
+  // nothing else is using, and so is compared by the keys alone.
   const usedBy = (self: HotkeyKey) => (accel: string): string | null => {
-    const other = (Object.keys(HOTKEY_LABEL) as HotkeyKey[])
-      .find((k) => k !== self && s[k].some((v) => sameAccelerator(v, accel)));
+    const other = (Object.keys(HOTKEY_LABEL) as HotkeyKey[]).find((k) => {
+      if (k === self) return false;
+      const same = k === 'hotkeyCancel' || self === 'hotkeyCancel' ? sameKeys : sameAccelerator;
+      return (s[k] ?? []).some((v) => same(v, accel));
+    });
     return other ? t(uiLang, HOTKEY_LABEL[other]) : null;
   };
 
@@ -1406,7 +1455,21 @@ export const SettingsApp: React.FC = () => {
             desc={t(uiLang, 'settings.hotkey.record.desc')}
             keywords="hotkey shortcut mouse button mouse4 mouse5 side thumb middle click several more another add precica tastatura mis dugme bocno vise dodaj 鼠标 快捷键 多个"
           >
-            <HotkeyList lang={uiLang} values={s.hotkeyToggleRecord} keepOne usedBy={usedBy('hotkeyToggleRecord')} onChange={(next) => setHotkeys('hotkeyToggleRecord', next)} />
+            <HotkeyList lang={uiLang} values={s.hotkeyToggleRecord} usedBy={usedBy('hotkeyToggleRecord')} onChange={(next) => setHotkeys('hotkeyToggleRecord', next)} />
+          </Row>
+          <Row
+            label={t(uiLang, 'settings.hotkey.start.label')}
+            desc={t(uiLang, 'settings.hotkey.start.desc')}
+            keywords="start begin only separate double twice pocni pokreni samo dvaput dupli 开始 双击"
+          >
+            <HotkeyList lang={uiLang} values={s.hotkeyStart ?? []} usedBy={usedBy('hotkeyStart')} onChange={(next) => setHotkeys('hotkeyStart', next)} />
+          </Row>
+          <Row
+            label={t(uiLang, 'settings.hotkey.stop.label')}
+            desc={t(uiLang, 'settings.hotkey.stop.desc')}
+            keywords="stop end only separate double twice zaustavi zavrsi samo dvaput dupli 停止 双击"
+          >
+            <HotkeyList lang={uiLang} values={s.hotkeyStop ?? []} usedBy={usedBy('hotkeyStop')} onChange={(next) => setHotkeys('hotkeyStop', next)} />
           </Row>
           <Row label={t(uiLang, 'settings.hotkey.bubble.label')} desc={t(uiLang, 'settings.hotkey.bubble.desc')}>
             <HotkeyList lang={uiLang} values={s.hotkeyToggleCloud} usedBy={usedBy('hotkeyToggleCloud')} onChange={(next) => setHotkeys('hotkeyToggleCloud', next)} />

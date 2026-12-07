@@ -44,10 +44,21 @@ export interface ParsedAccelerator {
   mods: Modifier[];
   /** The tail — a key name for globalShortcut, or a MouseButton for us. */
   key: string;
+  /** Written `Double+…`: fires on the second of two quick presses. */
+  double: boolean;
 }
+
+/** The leading segment that makes any binding a double press. */
+export const DOUBLE = 'Double';
+
+/** How close together two presses have to be to count as a double press —
+ *  the same window the host listens with (hotkeys.rs, DOUBLE_WINDOW). */
+export const DOUBLE_PRESS_MS = 400;
 
 export function parseAccelerator(accel: string): ParsedAccelerator | null {
   const parts = (accel || '').split('+').map((p) => p.trim()).filter(Boolean);
+  const double = parts[0]?.toLowerCase() === DOUBLE.toLowerCase();
+  if (double) parts.shift();
   if (!parts.length) return null;
   const key = parts.pop() as string;
   const mods: Modifier[] = [];
@@ -56,20 +67,36 @@ export function parseAccelerator(accel: string): ParsedAccelerator | null {
     if (!m) return null;              // an unknown lead segment is not an accelerator
     if (!mods.includes(m)) mods.push(m);
   }
-  return { mods, key };
+  return { mods, key, double };
 }
 
-/** Whether two accelerators are the same binding, however each was spelled:
- *  "Control+Alt+K", "Alt+Ctrl+K" and "CmdOrCtrl+Alt+k" all are. An action may
- *  have several bindings, and no binding may belong to two actions, so this is
- *  how Settings tells a new one from one it already has. */
-export function sameAccelerator(a: string, b: string): boolean {
+/** The same keys, pressed twice. */
+export function doubleAccelerator(accel: string): string {
+  return isDoubleAccelerator(accel) ? accel : `${DOUBLE}+${accel}`;
+}
+
+export function isDoubleAccelerator(accel: string): boolean {
+  return !!parseAccelerator(accel)?.double;
+}
+
+/** Whether two accelerators press the same keys or button, however each was
+ *  spelled — "Control+Alt+K", "Alt+Ctrl+K" and "CmdOrCtrl+Alt+k" all do —
+ *  and whether or not either is a double press. */
+export function sameKeys(a: string, b: string): boolean {
   const pa = parseAccelerator(a);
   const pb = parseAccelerator(b);
   if (!pa || !pb) return a === b;
   return pa.key.toLowerCase() === pb.key.toLowerCase()
     && pa.mods.length === pb.mods.length
     && pa.mods.every((m) => pb.mods.includes(m));
+}
+
+/** Whether two accelerators are the same binding: the same keys, pressed the
+ *  same number of times. A press and a double press of one button are two
+ *  bindings, and may belong to two actions — start on Mouse 5, stop on
+ *  Mouse 5 twice. No binding may belong to two actions. */
+export function sameAccelerator(a: string, b: string): boolean {
+  return sameKeys(a, b) && isDoubleAccelerator(a) === isDoubleAccelerator(b);
 }
 
 function isMouseKey(key: string): key is MouseButton {
@@ -125,5 +152,5 @@ export function prettyAccelerator(accel: string): string {
   if (!p) return accel;
   const mods = p.mods.map((m) => (m === 'Control' ? 'Ctrl' : m === 'Super' ? '⌘/Win' : m));
   const key = isMouseKey(p.key) ? MOUSE_LABELS[p.key] : p.key;
-  return [...mods, key].join(' + ');
+  return (p.double ? '2× ' : '') + [...mods, key].join(' + ');
 }

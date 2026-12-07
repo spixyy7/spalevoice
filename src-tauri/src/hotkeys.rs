@@ -63,14 +63,29 @@ pub struct Parsed {
     pub mods: Vec<Modifier>,
     /// The tail — a key name for the global-shortcut plugin, or a mouse button.
     pub key: String,
+    /// Written `Double+…`: the binding fires on the second of two presses that
+    /// come within `DOUBLE_WINDOW`, not on the first.
+    pub double: bool,
 }
 
+/// How close together two presses have to be to count as a double press.
+/// Windows' own double-click time is 500 ms; a little less keeps a slow pair
+/// of single presses from reading as one double.
+pub const DOUBLE_WINDOW: Duration = Duration::from_millis(400);
+
+/// The leading segment that makes any binding a double press.
+pub const DOUBLE: &str = "Double";
+
 pub fn parse_accelerator(accel: &str) -> Option<Parsed> {
-    let parts: Vec<&str> = accel
+    let mut parts: Vec<&str> = accel
         .split('+')
         .map(|p| p.trim())
         .filter(|p| !p.is_empty())
         .collect();
+    let double = parts.first().is_some_and(|p| p.eq_ignore_ascii_case(DOUBLE));
+    if double {
+        parts.remove(0);
+    }
     let (key, lead) = parts.split_last()?;
     let mut mods = Vec::new();
     for p in lead {
@@ -80,7 +95,37 @@ pub fn parse_accelerator(accel: &str) -> Option<Parsed> {
             mods.push(m);
         }
     }
-    Some(Parsed { mods, key: (*key).to_string() })
+    Some(Parsed { mods, key: (*key).to_string(), double })
+}
+
+pub fn is_double(accel: &str) -> bool {
+    parse_accelerator(accel).is_some_and(|p| p.double)
+}
+
+/// The keys or button underneath, the same for a binding and its double:
+/// "Double+Control+Alt+K" and "alt+ctrl+k" both come out "Control+Alt+K".
+pub fn base_of(accel: &str) -> String {
+    let Some(p) = parse_accelerator(accel) else { return accel.to_string() };
+    let mut parts: Vec<&str> = [Modifier::Control, Modifier::Alt, Modifier::Shift, Modifier::Super]
+        .iter()
+        .filter(|m| p.mods.contains(m))
+        .map(|m| match m {
+            Modifier::Control => "Control",
+            Modifier::Alt => "Alt",
+            Modifier::Shift => "Shift",
+            Modifier::Super => "Super",
+        })
+        .collect();
+    let key = if p.key.chars().count() == 1 { p.key.to_ascii_uppercase() } else { p.key.clone() };
+    parts.push(&key);
+    parts.join("+")
+}
+
+/// Two spellings of the same keys under the same finger: a press and a double
+/// press of one button are two different bindings, and may belong to two
+/// different actions (start on Mouse 5, stop on Mouse 5 twice).
+pub fn same_base(a: &str, b: &str) -> bool {
+    base_of(a) == base_of(b)
 }
 
 fn is_mouse_key(key: &str) -> bool {
@@ -158,6 +203,7 @@ pub fn pretty_accelerator(accel: &str) -> String {
     let Some(p) = parse_accelerator(accel) else {
         return accel.to_string();
     };
+    let twice = if p.double { "2\u{d7} " } else { "" };
     let mut out: Vec<String> = p
         .mods
         .iter()
@@ -176,7 +222,7 @@ pub fn pretty_accelerator(accel: &str) -> String {
     } else {
         p.key.clone()
     });
-    out.join(" + ")
+    format!("{twice}{}", out.join(" + "))
 }
 
 // ─── The poller (mirrors src/main/mouse-hotkeys.ts) ──────────────────────────
@@ -237,6 +283,11 @@ struct Binding {
     /// letting go of Ctrl and then releasing the button would stop a dictation
     /// that a bare Mouse4 binding, not this one, had started.
     firing: bool,
+    /// A double press: fires on the second of two presses inside
+    /// `DOUBLE_WINDOW`, and never has an `up`.
+    double: bool,
+    /// When the first press of a possible double came.
+    first_press: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -301,12 +352,16 @@ pub fn register_mouse(
         vk,
         mods: parsed.mods,
         down,
-        up,
+        // A double press has no release to report: what it does happens on
+        // the second press, and the first one may belong to something else.
+        up: if parsed.double { None } else { up },
         // Seeded from the live state, so a binding claimed while its button
         // happens to be down waits for the next press instead of firing on the
         // release.
         held: is_down(vk),
         firing: false,
+        double: parsed.double,
+        first_press: None,
     });
     let start = !s.polling;
     if start {
@@ -343,6 +398,15 @@ pub fn unregister_all_mouse() {
     s.polling = false;
 }
 
+/// Counts one press toward a double. True on the press that completes one;
+/// that press does not also start the next pair, so three quick presses are
+/// one double and the beginning of another, never two doubles.
+pub fn second_press(first: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    let second = first.is_some_and(|t| now.duration_since(t) <= DOUBLE_WINDOW);
+    *first = if second { None } else { Some(now) };
+    second
+}
+
 /// One thread for every mouse binding there will ever be. It exits when the last
 /// binding goes away and is started again by the next `register_mouse`.
 fn start_polling() {
@@ -364,6 +428,16 @@ fn start_polling() {
                 b.held = pressed;
                 if pressed {
                     if !mods_match(&b.mods) {
+                        // A press with other modifiers in between is not the
+                        // second half of anything.
+                        b.first_press = None;
+                        continue;
+                    }
+                    if b.double {
+                        let now = std::time::Instant::now();
+                        if second_press(&mut b.first_press, now) {
+                            fire.push(b.down.clone());
+                        }
                         continue;
                     }
                     b.firing = true;
@@ -438,7 +512,49 @@ mod tests {
     }
 
     #[test]
+    fn a_double_press_is_the_same_keys_with_a_leading_double() {
+        let p = parse_accelerator("Double+Control+Alt+K").unwrap();
+        assert!(p.double);
+        assert_eq!(p.mods, vec![Modifier::Control, Modifier::Alt]);
+        assert_eq!(p.key, "K");
+        assert!(is_double("double+Mouse5"));
+        assert!(!is_double("Mouse5"));
+        // Still a mouse binding, and still held to the same rules.
+        assert!(is_mouse_accelerator("Double+Mouse5"));
+        assert!(mouse_accelerator_problem("Double+Mouse3").is_some());
+        assert!(mouse_accelerator_problem("Double+Control+Mouse3").is_none());
+        // "Double" alone names no keys at all.
+        assert!(parse_accelerator("Double").is_none());
+    }
+
+    #[test]
+    fn a_press_and_its_double_share_the_keys_underneath() {
+        assert!(same_base("Mouse5", "Double+Mouse5"));
+        assert!(same_base("Double+alt+ctrl+k", "Control+Alt+K"));
+        assert!(!same_base("Mouse5", "Mouse4"));
+        assert_eq!(base_of("Double+Shift+Control+x"), "Control+Shift+X");
+    }
+
+    #[test]
+    fn two_presses_inside_the_window_are_one_double_and_a_third_starts_over() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut first = None;
+        assert!(!second_press(&mut first, ms(0)));
+        assert!(second_press(&mut first, ms(250)));
+        // The press that completed a double does not open the next one.
+        assert!(!second_press(&mut first, ms(400)));
+        assert!(second_press(&mut first, ms(700)));
+        // Too slow: the second press only opens a new pair.
+        assert!(!second_press(&mut first, ms(2000)));
+        assert!(!second_press(&mut first, ms(2000 + 401)));
+        assert!(second_press(&mut first, ms(2000 + 600)));
+    }
+
+    #[test]
     fn pretty_matches_what_settings_prints() {
+        assert_eq!(pretty_accelerator("Double+Mouse5"), "2\u{d7} Mouse 5");
+        assert_eq!(pretty_accelerator("Double+Control+Alt+K"), "2\u{d7} Ctrl + Alt + K");
         assert_eq!(pretty_accelerator("Control+Mouse3"), "Ctrl + Middle click");
         assert_eq!(pretty_accelerator("Mouse4"), "Mouse 4");
         assert_eq!(pretty_accelerator(""), "\u{2014}");

@@ -18,24 +18,25 @@ import './test-support.mjs';
 const {
   isMouseAccelerator, mouseAccelerator, mouseAcceleratorProblem,
   mouseButtonFromEvent, parseAccelerator, prettyAccelerator, sameAccelerator,
+  sameKeys, doubleAccelerator, isDoubleAccelerator,
 } = await import('../src/shared/hotkeys.ts');
 
 // ── Parsing ─────────────────────────────────────────────────────────────────
 
 test('a keyboard accelerator splits into modifiers and a key', () => {
-  assert.deepEqual(parseAccelerator('Control+Alt+K'), { mods: ['Control', 'Alt'], key: 'K' });
+  assert.deepEqual(parseAccelerator('Control+Alt+K'), { mods: ['Control', 'Alt'], key: 'K', double: false });
 });
 
 test('a bare mouse button parses with no modifiers', () => {
-  assert.deepEqual(parseAccelerator('Mouse4'), { mods: [], key: 'Mouse4' });
+  assert.deepEqual(parseAccelerator('Mouse4'), { mods: [], key: 'Mouse4', double: false });
 });
 
 test('the aliases a hand-edited config.json might carry still parse', () => {
-  assert.deepEqual(parseAccelerator('Ctrl+Cmd+Mouse5'), { mods: ['Control', 'Super'], key: 'Mouse5' });
+  assert.deepEqual(parseAccelerator('Ctrl+Cmd+Mouse5'), { mods: ['Control', 'Super'], key: 'Mouse5', double: false });
 });
 
 test('a repeated modifier is not counted twice', () => {
-  assert.deepEqual(parseAccelerator('Ctrl+Control+Mouse4'), { mods: ['Control'], key: 'Mouse4' });
+  assert.deepEqual(parseAccelerator('Ctrl+Control+Mouse4'), { mods: ['Control'], key: 'Mouse4', double: false });
 });
 
 test('junk in the modifier position is not an accelerator', () => {
@@ -105,4 +106,21 @@ test('one binding is the same binding however it was spelled', () => {
   assert.ok(sameAccelerator('Mouse4', 'Mouse4'));
   assert.ok(!sameAccelerator('Mouse4', 'Control+Mouse4'));
   assert.ok(!sameAccelerator('Control+Alt+K', 'Control+Alt+J'));
+});
+
+test('a double press is the same keys pressed twice, and a binding of its own', () => {
+  assert.deepEqual(parseAccelerator('Double+Control+Alt+K'), { mods: ['Control', 'Alt'], key: 'K', double: true });
+  assert.equal(doubleAccelerator('Mouse5'), 'Double+Mouse5');
+  assert.equal(doubleAccelerator('Double+Mouse5'), 'Double+Mouse5');
+  assert.ok(isDoubleAccelerator('double+Mouse5'));
+  assert.ok(isMouseAccelerator('Double+Mouse5'));
+  // Start on Mouse 5 and stop on Mouse 5 twice: two bindings on one button.
+  assert.ok(!sameAccelerator('Mouse5', 'Double+Mouse5'));
+  assert.ok(sameKeys('Mouse5', 'Double+Mouse5'));
+  assert.ok(sameAccelerator('Double+Alt+Control+K', 'Double+Control+Alt+K'));
+  // The mouse rules hold for a double press too.
+  assert.ok(mouseAcceleratorProblem('Double+Mouse3'));
+  assert.equal(prettyAccelerator('Double+Mouse5'), '2× Mouse 5');
+  assert.equal(prettyAccelerator('Double+Control+Alt+K'), '2× Ctrl + Alt + K');
+  assert.equal(parseAccelerator('Double'), null);
 });

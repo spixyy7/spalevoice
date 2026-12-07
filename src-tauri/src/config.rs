@@ -137,6 +137,8 @@ pub fn default_settings() -> Value {
         "hotkeyToggleRecord": [DEFAULT_HOTKEY],
         "hotkeyToggleCloud": [],
         "hotkeyPauseResume": [],
+        "hotkeyStart": [],
+        "hotkeyStop": [],
         "hotkeyCancel": ["Escape"],
         // History
         "saveHistory": true,
@@ -514,7 +516,7 @@ pub fn migrate(raw: &Value) -> Value {
         }
     }
     if s.get("hotkey").map(|v| v.is_string()).unwrap_or(false)
-        && crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")).is_empty()
+        && !truthy(s.get("hotkeyToggleRecord"))
     {
         if let Some(v) = s.get("hotkey") {
             merged.insert("hotkeyToggleRecord".to_string(), v.clone());
@@ -628,14 +630,18 @@ pub fn migrate(raw: &Value) -> Value {
     merged.insert("servers".to_string(), Value::Array(servers));
     // Every hotkey is a list of bindings, any of which does the job. A config
     // written before that holds one string per action, which becomes a list of
-    // one. Recording always keeps at least one: without it the app has no way
-    // to be started from the keyboard at all.
-    let record = crate::hotkeys::accelerators(merged.get("hotkeyToggleRecord"));
-    merged.insert(
-        "hotkeyToggleRecord".to_string(),
-        if record.is_empty() { json!([DEFAULT_HOTKEY]) } else { json!(record) },
-    );
-    for key in ["hotkeyToggleCloud", "hotkeyPauseResume"] {
+    // one. An empty record STRING is a config from before there was a choice,
+    // and gets the default; an empty LIST was emptied in Settings on purpose
+    // (somebody who starts on one shortcut and stops on another) and stays.
+    let record = match merged.get("hotkeyToggleRecord") {
+        Some(Value::Array(_)) => crate::hotkeys::accelerators(merged.get("hotkeyToggleRecord")),
+        other => {
+            let list = crate::hotkeys::accelerators(other);
+            if list.is_empty() { vec![DEFAULT_HOTKEY.to_string()] } else { list }
+        }
+    };
+    merged.insert("hotkeyToggleRecord".to_string(), json!(record));
+    for key in ["hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyStart", "hotkeyStop"] {
         let list = crate::hotkeys::accelerators(merged.get(key));
         merged.insert(key.to_string(), json!(list));
     }
@@ -890,8 +896,15 @@ pub fn model() -> String {
 /// bindings, which is the one the app names when it tells somebody what to press.
 pub fn hotkey() -> String {
     let s = load_settings(false);
-    if let Some(first) = crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")).into_iter().next() {
-        return first;
+    for key in ["hotkeyToggleRecord", "hotkeyStart"] {
+        if let Some(first) = crate::hotkeys::accelerators(s.get(key)).into_iter().next() {
+            return first;
+        }
+    }
+    // Both emptied on purpose: nothing on the keyboard starts dictation, and
+    // naming the default here would send somebody pressing a dead key.
+    if s.get("hotkeyToggleRecord").is_some_and(Value::is_array) {
+        return String::new();
     }
     env_var("SPALEVOICE_HOTKEY").unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
@@ -1510,6 +1523,8 @@ mod tests {
         assert_eq!(out["hotkeyToggleRecord"], json!([DEFAULT_HOTKEY]));
         assert_eq!(out["hotkeyToggleCloud"], json!([]));
         assert_eq!(out["hotkeyPauseResume"], json!([]));
+        assert_eq!(out["hotkeyStart"], json!([]));
+        assert_eq!(out["hotkeyStop"], json!([]));
         assert_eq!(out["hotkeyCancel"], json!(["Escape"]));
         assert_eq!(out["model"], json!(DEFAULT_MODEL));
         assert_eq!(out["serverUrl"], json!(""));
@@ -1589,8 +1604,14 @@ mod tests {
         }));
         assert_eq!(out["hotkeyToggleRecord"], json!(["Control+Alt+K", "Mouse4"]));
         assert_eq!(out["hotkeyCancel"], json!(["Escape", "Mouse5"]));
-        // Recording is never left without a shortcut.
-        assert_eq!(migrate(&json!({ "hotkeyToggleRecord": [] }))["hotkeyToggleRecord"], json!([DEFAULT_HOTKEY]));
+        // An old empty string is a config from before there was a choice; an
+        // empty list was emptied on purpose and stays that way.
+        assert_eq!(migrate(&json!({ "hotkeyToggleRecord": "" }))["hotkeyToggleRecord"], json!([DEFAULT_HOTKEY]));
+        assert_eq!(migrate(&json!({ "hotkeyToggleRecord": [] }))["hotkeyToggleRecord"], json!([]));
+        // Start on one press, stop on two: both kept as written.
+        let split = migrate(&json!({ "hotkeyStart": ["Mouse5"], "hotkeyStop": ["Double+Mouse5"] }));
+        assert_eq!(split["hotkeyStart"], json!(["Mouse5"]));
+        assert_eq!(split["hotkeyStop"], json!(["Double+Mouse5"]));
         assert_eq!(migrate(&json!({ "hotkeyToggleCloud": 5 }))["hotkeyToggleCloud"], json!([]));
     }
 

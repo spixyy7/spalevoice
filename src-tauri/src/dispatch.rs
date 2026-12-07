@@ -254,6 +254,10 @@ pub fn dispatch(
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
         }
+        "suspendHotkeys" => {
+            crate::relay::suspend_hotkeys(app, b(args, 0));
+            Value::Null
+        }
         "setHotkey" => set_hotkey(
             app,
             &crate::hotkeys::accelerators(args.first()),
@@ -755,17 +759,17 @@ fn set_cloud_enabled(app: &AppHandle, enabled: bool) {
 /// The bindings of one action, all of them at once. A binding that will not
 /// register puts the whole list back rather than leaving it broken.
 ///
-/// Only the three actions that are held all the time can be checked this way:
-/// the cancel key is claimed only while somebody is dictating, so Settings
-/// saves it as a plain setting.
+/// Only the actions that are held all the time can be checked this way: the
+/// cancel key is claimed only while somebody is dictating, so Settings saves it
+/// as a plain setting.
 fn set_hotkey(app: &AppHandle, accels: &[String], key: &str) -> Value {
-    if !["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume"].contains(&key) {
+    if !crate::relay::HELD_HOTKEYS.contains(&key) {
         return json!({ "ok": false, "error": format!("\"{key}\" is not a hotkey that can be checked") });
     }
-    if key == "hotkeyToggleRecord" && accels.is_empty() {
-        return json!({ "ok": false, "error": "Recording needs at least one shortcut" });
-    }
     let previous = crate::config::settings().get(key).cloned().unwrap_or(json!([]));
+    // The field that captured these has stopped listening; saving them is the
+    // end of the suspension, whichever of the two messages arrives first.
+    crate::relay::end_suspension();
 
     crate::config::patch_settings(&json!({ key: accels }));
     crate::relay::register_all_hotkeys(app);
@@ -804,11 +808,14 @@ fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
     let changed = |key: &str| before.get(key) != after.get(key);
 
     if changed("hotkeyToggleRecord")
+        || changed("hotkeyStart")
+        || changed("hotkeyStop")
         || changed("hotkeyToggleCloud")
         || changed("hotkeyPauseResume")
         || changed("hotkeyCancel")
         || changed("recordingMode")
     {
+        crate::relay::end_suspension();
         crate::relay::register_all_hotkeys(app);
     }
     if changed("cloudEnabled") {

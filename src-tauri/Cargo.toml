@@ -1,6 +1,6 @@
 [package]
 name = "spalevoice-shell"
-version = "1.15.22"
+version = "1.15.23"
 edition = "2021"
 license = "MIT"
 
