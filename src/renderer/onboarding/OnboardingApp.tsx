@@ -112,7 +112,7 @@ export const OnboardingApp: React.FC = () => {
       if (s.model) setModel(s.model);
       // The first of its shortcuts is the one the app names, drawn the way
       // Settings draws it (Ctrl + Alt + K, 2× Mouse 5).
-      const first = s.hotkeyToggleRecord?.[0] ?? s.hotkeyStart?.[0];
+      const first = s.hotkeyToggleRecord?.[0];
       if (first) setHotkey(prettyAccelerator(first));
       setInSetup(!s.onboarded);
     }).catch(() => {});

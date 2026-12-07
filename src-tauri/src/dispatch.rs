@@ -808,8 +808,6 @@ fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
     let changed = |key: &str| before.get(key) != after.get(key);
 
     if changed("hotkeyToggleRecord")
-        || changed("hotkeyStart")
-        || changed("hotkeyStop")
         || changed("hotkeyToggleCloud")
         || changed("hotkeyPauseResume")
         || changed("hotkeyCancel")

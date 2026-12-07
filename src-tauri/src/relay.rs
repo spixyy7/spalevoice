@@ -334,35 +334,6 @@ pub fn hold_stop(app: &AppHandle, source: Source) {
     to_engine(app, "dictation:stop");
 }
 
-/// The Start recording shortcut: it only ever starts.
-///
-/// That is the whole reason it exists apart from the toggle — a press of it can
-/// never end what it began, so a person can start on Mouse 5 and stop on
-/// Mouse 5 twice, and the first press of that double does nothing. Asked
-/// before the gate, because the gate re-reads which window the text goes to,
-/// and that must not move in the middle of a dictation.
-pub fn start_only(app: &AppHandle, source: Source) {
-    if recording() {
-        crate::logline(&format!("[dictation] {} -> start, already recording", source.name()));
-        return;
-    }
-    if !begin_request(app, source) {
-        return;
-    }
-    crate::logline(&format!("[dictation] {} -> start", source.name()));
-    arm_feedback(app);
-    to_engine(app, "dictation:start");
-}
-
-/// The Stop recording shortcut: it only ever stops. Ungated for the same
-/// reason as `hold_stop`, and safe when nothing is running — the engine's stop
-/// is a no-op then, and while the microphone is still opening it drops the
-/// start instead.
-pub fn stop_only(app: &AppHandle, source: Source) {
-    crate::logline(&format!("[dictation] {} -> stop", source.name()));
-    to_engine(app, "dictation:stop");
-}
-
 // ─── Cancel ──────────────────────────────────────────────────────────────────
 //
 // Somebody talks for twenty seconds and then decides they do not want any of it
@@ -446,10 +417,10 @@ pub fn register_all_hotkeys(app: &AppHandle) {
         // keyboard accelerator has no release event, so there it stays a
         // toggle and `up` is simply never asked for. Decided per binding: a
         // person with Ctrl+Alt+K and Mouse4 holds the button and taps the keys.
-        // A double press has nothing to hold, so it stays a toggle too.
+        // A 2×, 3×… press has nothing to hold, so it stays a toggle too.
         if mode == "hold"
             && crate::hotkeys::is_mouse_accelerator(&record)
-            && !crate::hotkeys::is_double(&record)
+            && crate::hotkeys::presses_of(&record) == 1
         {
             let a = app.clone();
             let b = app.clone();
@@ -468,17 +439,6 @@ pub fn register_all_hotkeys(app: &AppHandle) {
                 None,
             );
         }
-    }
-
-    // Start and stop apart from the toggle, for somebody who wants a press
-    // that can only do one of the two.
-    for accel in crate::hotkeys::accelerators(s.get("hotkeyStart")) {
-        let a = app.clone();
-        register(app, &accel, std::sync::Arc::new(move || start_only(&a, Source::Hotkey)), None);
-    }
-    for accel in crate::hotkeys::accelerators(s.get("hotkeyStop")) {
-        let a = app.clone();
-        register(app, &accel, std::sync::Arc::new(move || stop_only(&a, Source::Hotkey)), None);
     }
 
     for accel in crate::hotkeys::accelerators(s.get("hotkeyToggleCloud")) {
@@ -514,8 +474,8 @@ pub fn register_all_hotkeys(app: &AppHandle) {
 ///
 /// Otherwise the field cannot hear the very keys it is asked to learn: the OS
 /// hands a registered combination to us and never to the window, and a mouse
-/// button bound already does its job as well — pressing Mouse 5 twice to teach
-/// Stop "2× Mouse 5" would start a dictation on the first press. Taken back
+/// button bound already does its job as well — pressing a bound Mouse 5 three
+/// times to teach "3× Mouse 5" would start and stop dictations. Taken back
 /// when the field stops listening, when a hotkey is saved, and in any case
 /// after 30 seconds, so a window that closed mid-capture cannot leave the app
 /// deaf.
@@ -555,27 +515,43 @@ pub fn end_suspension() -> bool {
 
 /// The settings keys that are held all the time, in the order they register.
 /// The cancel key is not among them: see `arm_cancel`.
-pub const HELD_HOTKEYS: [&str; 5] = [
-    "hotkeyToggleRecord",
-    "hotkeyStart",
-    "hotkeyStop",
-    "hotkeyToggleCloud",
-    "hotkeyPauseResume",
-];
+pub const HELD_HOTKEYS: [&str; 3] = ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume"];
 
 type Handler = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// Everything bound to one keyboard accelerator.
 ///
-/// The OS hands a key combination to one taker, once. A press and a double
-/// press of the same combination are two bindings — they may even belong to
+/// The OS hands a key combination to one taker, once. One press and three
+/// presses of the same combination are two bindings — they may even belong to
 /// two actions — so the combination is registered once and every binding on
-/// it hangs off that one registration: a single fires on every press, a
-/// double on the press that completes a pair. The plugin registers with
-/// MOD_NOREPEAT, so holding the keys down is one press, never a double.
+/// it hangs off that one registration and fires when `PressRun` says its
+/// count is complete. The plugin registers with
+/// MOD_NOREPEAT, so holding the keys down is one press, never several.
 struct KeyGroup {
-    bindings: Vec<(bool, Handler)>,
-    first_press: Option<std::time::Instant>,
+    /// Each binding's press count, and what it does.
+    bindings: Vec<(u32, Handler)>,
+    run: crate::hotkeys::PressRun,
+}
+
+impl KeyGroup {
+    /// A press: what fires now, and whether a shorter count is waiting to see
+    /// if the presses stop.
+    fn press(&mut self) -> (Vec<Handler>, bool) {
+        let counts: Vec<u32> = self.bindings.iter().map(|(n, _)| *n).collect();
+        let complete = self.run.press(std::time::Instant::now(), &counts);
+        let fire = self
+            .bindings
+            .iter()
+            .filter(|(n, _)| Some(*n) == complete)
+            .map(|(_, f)| f.clone())
+            .collect();
+        (fire, self.run.waiting())
+    }
+
+    fn settle(&mut self) -> Vec<Handler> {
+        let Some(n) = self.run.settle(std::time::Instant::now()) else { return Vec::new() };
+        self.bindings.iter().filter(|(c, _)| *c == n).map(|(_, f)| f.clone()).collect()
+    }
 }
 
 fn key_groups() -> &'static Mutex<std::collections::HashMap<String, Arc<Mutex<KeyGroup>>>> {
@@ -598,13 +574,16 @@ fn register(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>) ->
         crate::logline(&format!("[hotkeys] {accel} is not an accelerator this build understands"));
         return false;
     };
-    let double = crate::hotkeys::is_double(accel);
+    let presses = crate::hotkeys::presses_of(accel);
     let mut groups = key_groups().lock().unwrap();
     if let Some(group) = groups.get(&parsed) {
-        group.lock().unwrap().bindings.push((double, down));
+        group.lock().unwrap().bindings.push((presses, down));
         return true;
     }
-    let group = Arc::new(Mutex::new(KeyGroup { bindings: vec![(double, down)], first_press: None }));
+    let group = Arc::new(Mutex::new(KeyGroup {
+        bindings: vec![(presses, down)],
+        run: crate::hotkeys::PressRun::default(),
+    }));
     let fired = group.clone();
     match app.global_shortcut().on_shortcut(parsed.as_str(), move |_, _, event| {
         // The plugin reports both edges; a keyboard accelerator is a toggle, so
@@ -615,17 +594,22 @@ fn register(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>) ->
         }
         // Collected under the lock, fired after it: a handler that registers
         // the hotkeys again would otherwise wait on itself.
-        let fire: Vec<Handler> = {
-            let mut g = fired.lock().unwrap();
-            let second = crate::hotkeys::second_press(&mut g.first_press, std::time::Instant::now());
-            g.bindings
-                .iter()
-                .filter(|(double, _)| !double || second)
-                .map(|(_, f)| f.clone())
-                .collect()
-        };
+        let (fire, waiting) = fired.lock().unwrap().press();
         for f in fire {
             f();
+        }
+        // A shorter count is waiting for the presses to stop. Nothing else
+        // will look at this group until the next press, so a short-lived
+        // thread does; if another press comes first, it finds nothing to do.
+        if waiting {
+            let later = fired.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(crate::hotkeys::PRESS_WINDOW + std::time::Duration::from_millis(20));
+                let fire = later.lock().unwrap().settle();
+                for f in fire {
+                    f();
+                }
+            });
         }
     }) {
         Ok(()) => {
@@ -697,7 +681,7 @@ fn arm_cancel(app: &AppHandle) {
     for accel in crate::hotkeys::accelerators(s.get("hotkeyCancel")) {
         // Never steal a key that is already doing another job here:
         // unregistering it afterwards would take the other binding down with it.
-        // Compared by the keys underneath: a double press of a key another
+        // Compared by the keys underneath: a 2×, 3×… press of a key another
         // action has is the same registration, and goes down with it too.
         if taken.iter().any(|t| crate::hotkeys::same_base(t, &accel)) {
             crate::logline(&format!(

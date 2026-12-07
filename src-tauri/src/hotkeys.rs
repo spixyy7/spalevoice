@@ -63,18 +63,29 @@ pub struct Parsed {
     pub mods: Vec<Modifier>,
     /// The tail — a key name for the global-shortcut plugin, or a mouse button.
     pub key: String,
-    /// Written `Double+…`: the binding fires on the second of two presses that
-    /// come within `DOUBLE_WINDOW`, not on the first.
-    pub double: bool,
+    /// How many quick presses it takes: 1 for an ordinary binding. Written as
+    /// a leading `3x+…` (`Double+…` is 2, the way 1.15.23 wrote it). Each
+    /// press has to come within `PRESS_WINDOW` of the one before.
+    pub presses: u32,
 }
 
-/// How close together two presses have to be to count as a double press.
-/// Windows' own double-click time is 500 ms; a little less keeps a slow pair
-/// of single presses from reading as one double.
-pub const DOUBLE_WINDOW: Duration = Duration::from_millis(400);
+/// How close together presses have to be to count as one 2×, 3×… press.
+/// Windows' own double-click time is 500 ms; a little less keeps a slow row
+/// of single presses from reading as one.
+pub const PRESS_WINDOW: Duration = Duration::from_millis(400);
 
-/// The leading segment that makes any binding a double press.
-pub const DOUBLE: &str = "Double";
+/// A leading segment that says how many presses: `2x`, `3x`… and the words
+/// earlier builds wrote. Anything else is not one.
+fn presses_from(part: &str) -> Option<u32> {
+    let p = part.to_ascii_lowercase();
+    match p.as_str() {
+        "double" => return Some(2),
+        "triple" => return Some(3),
+        _ => {}
+    }
+    let n: u32 = p.strip_suffix('x')?.parse().ok()?;
+    (n >= 1).then_some(n)
+}
 
 pub fn parse_accelerator(accel: &str) -> Option<Parsed> {
     let mut parts: Vec<&str> = accel
@@ -82,10 +93,13 @@ pub fn parse_accelerator(accel: &str) -> Option<Parsed> {
         .map(|p| p.trim())
         .filter(|p| !p.is_empty())
         .collect();
-    let double = parts.first().is_some_and(|p| p.eq_ignore_ascii_case(DOUBLE));
-    if double {
-        parts.remove(0);
-    }
+    let presses = match parts.first().and_then(|p| presses_from(p)) {
+        Some(n) => {
+            parts.remove(0);
+            n
+        }
+        None => 1,
+    };
     let (key, lead) = parts.split_last()?;
     let mut mods = Vec::new();
     for p in lead {
@@ -95,15 +109,16 @@ pub fn parse_accelerator(accel: &str) -> Option<Parsed> {
             mods.push(m);
         }
     }
-    Some(Parsed { mods, key: (*key).to_string(), double })
+    Some(Parsed { mods, key: (*key).to_string(), presses })
 }
 
-pub fn is_double(accel: &str) -> bool {
-    parse_accelerator(accel).is_some_and(|p| p.double)
+/// How many quick presses a binding takes; 1 for an ordinary one.
+pub fn presses_of(accel: &str) -> u32 {
+    parse_accelerator(accel).map_or(1, |p| p.presses)
 }
 
-/// The keys or button underneath, the same for a binding and its double:
-/// "Double+Control+Alt+K" and "alt+ctrl+k" both come out "Control+Alt+K".
+/// The keys or button underneath, the same however many presses it takes:
+/// "3x+Control+Alt+K" and "alt+ctrl+k" both come out "Control+Alt+K".
 pub fn base_of(accel: &str) -> String {
     let Some(p) = parse_accelerator(accel) else { return accel.to_string() };
     let mut parts: Vec<&str> = [Modifier::Control, Modifier::Alt, Modifier::Shift, Modifier::Super]
@@ -121,9 +136,9 @@ pub fn base_of(accel: &str) -> String {
     parts.join("+")
 }
 
-/// Two spellings of the same keys under the same finger: a press and a double
-/// press of one button are two different bindings, and may belong to two
-/// different actions (start on Mouse 5, stop on Mouse 5 twice).
+/// The same keys under the same finger, however many presses: one press and
+/// three presses of one button are two different bindings, and may belong to
+/// two different actions.
 pub fn same_base(a: &str, b: &str) -> bool {
     base_of(a) == base_of(b)
 }
@@ -203,7 +218,7 @@ pub fn pretty_accelerator(accel: &str) -> String {
     let Some(p) = parse_accelerator(accel) else {
         return accel.to_string();
     };
-    let twice = if p.double { "2\u{d7} " } else { "" };
+    let times = if p.presses > 1 { format!("{}\u{d7} ", p.presses) } else { String::new() };
     let mut out: Vec<String> = p
         .mods
         .iter()
@@ -222,7 +237,7 @@ pub fn pretty_accelerator(accel: &str) -> String {
     } else {
         p.key.clone()
     });
-    format!("{twice}{}", out.join(" + "))
+    format!("{times}{}", out.join(" + "))
 }
 
 // ─── The poller (mirrors src/main/mouse-hotkeys.ts) ──────────────────────────
@@ -283,16 +298,18 @@ struct Binding {
     /// letting go of Ctrl and then releasing the button would stop a dictation
     /// that a bare Mouse4 binding, not this one, had started.
     firing: bool,
-    /// A double press: fires on the second of two presses inside
-    /// `DOUBLE_WINDOW`, and never has an `up`.
-    double: bool,
-    /// When the first press of a possible double came.
-    first_press: Option<std::time::Instant>,
+    /// How many quick presses it takes. Above 1 it never has an `up`.
+    presses: u32,
+    /// The keys underneath, which is what presses are counted against.
+    base: String,
 }
 
 #[derive(Default)]
 struct State {
     bindings: Vec<Binding>,
+    /// Presses in a row, one count per button-and-modifiers, shared by every
+    /// binding on it: 2× and 3× of the same button count the same presses.
+    runs: std::collections::HashMap<String, PressRun>,
     polling: bool,
 }
 
@@ -352,16 +369,16 @@ pub fn register_mouse(
         vk,
         mods: parsed.mods,
         down,
-        // A double press has no release to report: what it does happens on
-        // the second press, and the first one may belong to something else.
-        up: if parsed.double { None } else { up },
+        // A 2×, 3×… press has no release to report: what it does happens on
+        // the last press, and the first ones may belong to something else.
+        up: if parsed.presses > 1 { None } else { up },
         // Seeded from the live state, so a binding claimed while its button
         // happens to be down waits for the next press instead of firing on the
         // release.
         held: is_down(vk),
         firing: false,
-        double: parsed.double,
-        first_press: None,
+        presses: parsed.presses,
+        base: base_of(accel),
     });
     let start = !s.polling;
     if start {
@@ -395,16 +412,68 @@ pub fn unregister_mouse(accel: &str) {
 pub fn unregister_all_mouse() {
     let mut s = state().lock().unwrap();
     s.bindings.clear();
+    s.runs.clear();
     s.polling = false;
 }
 
-/// Counts one press toward a double. True on the press that completes one;
-/// that press does not also start the next pair, so three quick presses are
-/// one double and the beginning of another, never two doubles.
-pub fn second_press(first: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    let second = first.is_some_and(|t| now.duration_since(t) <= DOUBLE_WINDOW);
-    *first = if second { None } else { Some(now) };
-    second
+/// Quick presses of one key or button in a row, and which 2×, 3×… binding
+/// they add up to. The keyboard registrations in relay.rs count with it too.
+///
+/// A row that reaches the LONGEST count bound on those keys fires at once and
+/// starts over, so a key with nothing but 1× bound fires on every press, as it
+/// always has, and a lone 2× is as quick as a double-click. A shorter count
+/// that a longer one could still grow out of — 1× included — waits until the
+/// presses stop: otherwise 3× could never be pressed without setting off 1×
+/// and 2× on the way. A row of presses does one thing.
+#[derive(Default)]
+pub struct PressRun {
+    run: u32,
+    last: Option<std::time::Instant>,
+    waiting: bool,
+}
+
+impl PressRun {
+    /// A press. `counts` are the press counts bound to these keys; the answer
+    /// is the count whose bindings fire now, if any.
+    pub fn press(&mut self, now: std::time::Instant, counts: &[u32]) -> Option<u32> {
+        let in_row = self.last.is_some_and(|t| now.duration_since(t) <= PRESS_WINDOW);
+        self.run = if in_row { self.run + 1 } else { 1 };
+        self.last = Some(now);
+        self.waiting = false;
+        let longest = counts.iter().copied().max().unwrap_or(0);
+        if longest == 0 {
+            self.reset();
+            return None;
+        }
+        if self.run >= longest {
+            let n = self.run;
+            self.reset();
+            return counts.contains(&n).then_some(n);
+        }
+        self.waiting = counts.contains(&self.run);
+        None
+    }
+
+    /// The presses stopped: the count a waiting row adds up to, once
+    /// `PRESS_WINDOW` has passed since the last of them.
+    pub fn settle(&mut self, now: std::time::Instant) -> Option<u32> {
+        let quiet = self.last.is_some_and(|t| now.duration_since(t) > PRESS_WINDOW);
+        if !self.waiting || !quiet {
+            return None;
+        }
+        let n = self.run;
+        self.reset();
+        Some(n)
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Something else came in between; the row is over.
+    pub fn reset(&mut self) {
+        *self = PressRun::default();
+    }
 }
 
 /// One thread for every mouse binding there will ever be. It exits when the last
@@ -412,14 +481,20 @@ pub fn second_press(first: &mut Option<std::time::Instant>, now: std::time::Inst
 fn start_polling() {
     std::thread::spawn(move || loop {
         {
-            let mut s = state().lock().unwrap();
-            if !s.polling {
+            let mut guard = state().lock().unwrap();
+            if !guard.polling {
                 return;
             }
             // Collected while the lock is held, fired after it is released: a
             // handler that registers or drops a binding would otherwise
             // deadlock on this same mutex.
             let mut fire: Vec<Handler> = Vec::new();
+            let now = std::time::Instant::now();
+            let s = &mut *guard;
+            // Which keys were pressed in this tick, each once however many
+            // bindings share them, and which saw a press with other modifiers.
+            let mut pressed_bases: Vec<String> = Vec::new();
+            let mut broken: Vec<String> = Vec::new();
             for b in s.bindings.iter_mut() {
                 let pressed = is_down(b.vk);
                 if pressed == b.held {
@@ -428,20 +503,20 @@ fn start_polling() {
                 b.held = pressed;
                 if pressed {
                     if !mods_match(&b.mods) {
-                        // A press with other modifiers in between is not the
-                        // second half of anything.
-                        b.first_press = None;
+                        // A press with other modifiers in between ends any
+                        // row of presses on these keys.
+                        broken.push(b.base.clone());
                         continue;
                     }
-                    if b.double {
-                        let now = std::time::Instant::now();
-                        if second_press(&mut b.first_press, now) {
-                            fire.push(b.down.clone());
-                        }
-                        continue;
+                    if !pressed_bases.contains(&b.base) {
+                        pressed_bases.push(b.base.clone());
                     }
-                    b.firing = true;
-                    fire.push(b.down.clone());
+                    // Held to talk: that needs the press itself, so it is not
+                    // counted, and fires on every press as it always has.
+                    if b.up.is_some() {
+                        b.firing = true;
+                        fire.push(b.down.clone());
+                    }
                 } else if b.firing {
                     b.firing = false;
                     if let Some(up) = &b.up {
@@ -449,7 +524,35 @@ fn start_polling() {
                     }
                 }
             }
-            drop(s);
+            for base in &broken {
+                if let Some(run) = s.runs.get_mut(base) {
+                    run.reset();
+                }
+            }
+            let bindings = &s.bindings;
+            let on = |base: &str, n: u32| -> Vec<Handler> {
+                bindings
+                    .iter()
+                    .filter(|b| b.base == base && b.up.is_none() && b.presses == n)
+                    .map(|b| b.down.clone())
+                    .collect()
+            };
+            for base in &pressed_bases {
+                let counts: Vec<u32> = bindings
+                    .iter()
+                    .filter(|b| &b.base == base && b.up.is_none())
+                    .map(|b| b.presses)
+                    .collect();
+                if let Some(n) = s.runs.entry(base.clone()).or_default().press(now, &counts) {
+                    fire.extend(on(base, n));
+                }
+            }
+            for (base, run) in s.runs.iter_mut() {
+                if let Some(n) = run.settle(now) {
+                    fire.extend(on(base, n));
+                }
+            }
+            drop(guard);
             for f in fire {
                 f();
             }
@@ -512,49 +615,106 @@ mod tests {
     }
 
     #[test]
-    fn a_double_press_is_the_same_keys_with_a_leading_double() {
-        let p = parse_accelerator("Double+Control+Alt+K").unwrap();
-        assert!(p.double);
+    fn a_press_count_leads_the_keys_and_double_is_two() {
+        let p = parse_accelerator("3x+Control+Alt+K").unwrap();
+        assert_eq!(p.presses, 3);
         assert_eq!(p.mods, vec![Modifier::Control, Modifier::Alt]);
         assert_eq!(p.key, "K");
-        assert!(is_double("double+Mouse5"));
-        assert!(!is_double("Mouse5"));
+        // What 1.15.23 wrote still reads.
+        assert_eq!(presses_of("Double+Mouse5"), 2);
+        assert_eq!(presses_of("12X+Mouse5"), 12);
+        assert_eq!(presses_of("Mouse5"), 1);
         // Still a mouse binding, and still held to the same rules.
-        assert!(is_mouse_accelerator("Double+Mouse5"));
-        assert!(mouse_accelerator_problem("Double+Mouse3").is_some());
-        assert!(mouse_accelerator_problem("Double+Control+Mouse3").is_none());
-        // "Double" alone names no keys at all.
-        assert!(parse_accelerator("Double").is_none());
+        assert!(is_mouse_accelerator("4x+Mouse5"));
+        assert!(mouse_accelerator_problem("2x+Mouse3").is_some());
+        assert!(mouse_accelerator_problem("2x+Control+Mouse3").is_none());
+        // A count alone names no keys at all, and 0x is no count.
+        assert!(parse_accelerator("3x").is_none());
+        assert!(parse_accelerator("0x+Mouse5").is_none());
     }
 
     #[test]
-    fn a_press_and_its_double_share_the_keys_underneath() {
-        assert!(same_base("Mouse5", "Double+Mouse5"));
+    fn every_count_of_one_button_shares_the_keys_underneath() {
+        assert!(same_base("Mouse5", "3x+Mouse5"));
         assert!(same_base("Double+alt+ctrl+k", "Control+Alt+K"));
         assert!(!same_base("Mouse5", "Mouse4"));
-        assert_eq!(base_of("Double+Shift+Control+x"), "Control+Shift+X");
+        assert_eq!(base_of("5x+Shift+Control+x"), "Control+Shift+X");
+    }
+
+    fn at(n: u64) -> std::time::Instant {
+        static T0: OnceLock<std::time::Instant> = OnceLock::new();
+        *T0.get_or_init(std::time::Instant::now) + Duration::from_millis(n)
     }
 
     #[test]
-    fn two_presses_inside_the_window_are_one_double_and_a_third_starts_over() {
-        let t0 = std::time::Instant::now();
-        let ms = |n: u64| t0 + Duration::from_millis(n);
-        let mut first = None;
-        assert!(!second_press(&mut first, ms(0)));
-        assert!(second_press(&mut first, ms(250)));
-        // The press that completed a double does not open the next one.
-        assert!(!second_press(&mut first, ms(400)));
-        assert!(second_press(&mut first, ms(700)));
-        // Too slow: the second press only opens a new pair.
-        assert!(!second_press(&mut first, ms(2000)));
-        assert!(!second_press(&mut first, ms(2000 + 401)));
-        assert!(second_press(&mut first, ms(2000 + 600)));
+    fn the_longest_count_fires_on_its_last_press() {
+        // Only 2x bound: as quick as a double-click, and a third press starts over.
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(0), &[2]), None);
+        assert_eq!(r.press(at(250), &[2]), Some(2));
+        assert_eq!(r.press(at(400), &[2]), None);
+        assert_eq!(r.press(at(700), &[2]), Some(2));
+        // Too slow: each press opens a new row.
+        assert_eq!(r.press(at(2000), &[2]), None);
+        assert_eq!(r.press(at(2401), &[2]), None);
+        assert_eq!(r.press(at(2600), &[2]), Some(2));
+        // Five presses for 5x.
+        let mut r = PressRun::default();
+        for i in 0..4 {
+            assert_eq!(r.press(at(5000 + i * 200), &[5]), None);
+        }
+        assert_eq!(r.press(at(5800), &[5]), Some(5));
+    }
+
+    #[test]
+    fn a_shorter_count_waits_until_the_presses_stop() {
+        // 2x and 3x on one button: two presses are 2x only once no third comes.
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(0), &[1, 2, 3]), None);
+        assert_eq!(r.press(at(200), &[1, 2, 3]), None);
+        assert!(r.waiting());
+        assert_eq!(r.settle(at(500)), None, "still inside the window");
+        assert_eq!(r.settle(at(601)), Some(2));
+        // Three presses are 3x, at once, and never 2x on the way.
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(1000), &[2, 3]), None);
+        assert_eq!(r.press(at(1200), &[2, 3]), None);
+        assert_eq!(r.press(at(1400), &[2, 3]), Some(3));
+        assert_eq!(r.settle(at(3000)), None);
+        // A count nothing is bound to fires nothing.
+        let mut r = PressRun::default();
+        r.press(at(4000), &[3]);
+        r.press(at(4200), &[3]);
+        assert!(!r.waiting());
+        assert_eq!(r.settle(at(5000)), None);
+    }
+
+    #[test]
+    fn one_press_is_instant_unless_more_are_bound_on_the_same_keys() {
+        // Only 1× bound: every press fires at once, however quick.
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(0), &[1]), Some(1));
+        assert_eq!(r.press(at(100), &[1]), Some(1));
+        assert_eq!(r.press(at(200), &[1, 1]), Some(1));
+        // 1× and 2×: one press waits to see whether a second comes...
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(1000), &[1, 2]), None);
+        assert!(r.waiting());
+        assert_eq!(r.settle(at(1401)), Some(1));
+        // ...and two presses are 2× alone, 1× never firing on the way.
+        assert_eq!(r.press(at(2000), &[1, 2]), None);
+        assert_eq!(r.press(at(2300), &[1, 2]), Some(2));
+        assert_eq!(r.settle(at(3000)), None);
+        // Nothing counted on these keys: nothing to do.
+        let mut r = PressRun::default();
+        assert_eq!(r.press(at(4000), &[]), None);
+        assert!(!r.waiting());
     }
 
     #[test]
     fn pretty_matches_what_settings_prints() {
         assert_eq!(pretty_accelerator("Double+Mouse5"), "2\u{d7} Mouse 5");
-        assert_eq!(pretty_accelerator("Double+Control+Alt+K"), "2\u{d7} Ctrl + Alt + K");
+        assert_eq!(pretty_accelerator("3x+Control+Alt+K"), "3\u{d7} Ctrl + Alt + K");
         assert_eq!(pretty_accelerator("Control+Mouse3"), "Ctrl + Middle click");
         assert_eq!(pretty_accelerator("Mouse4"), "Mouse 4");
         assert_eq!(pretty_accelerator(""), "\u{2014}");

@@ -637,10 +637,6 @@ pub struct UserSettings {
     pub hotkey_toggle_record: Vec<String>,
     pub hotkey_toggle_cloud: Vec<String>,
     pub hotkey_pause_resume: Vec<String>,
-    /// Start only, and stop only, apart from the toggle: start on Mouse 5 and
-    /// stop on Mouse 5 twice, so no single press can end a dictation.
-    pub hotkey_start: Vec<String>,
-    pub hotkey_stop: Vec<String>,
     /// Throw away the dictation in progress. Unlike the other three this one is
     /// held ONLY while recording — it defaults to Escape, and a global Escape
     /// the rest of the time would eat every dialog the person tries to close.
@@ -774,8 +770,6 @@ impl Default for UserSettings {
             hotkey_toggle_record: vec![DEFAULT_HOTKEY.to_string()],
             hotkey_toggle_cloud: Vec::new(),
             hotkey_pause_resume: Vec::new(),
-            hotkey_start: Vec::new(),
-            hotkey_stop: Vec::new(),
             hotkey_cancel: vec!["Escape".to_string()],
             // History
             save_history: true,
@@ -892,8 +886,6 @@ impl<'de> Deserialize<'de> for UserSettings {
             ("hotkeyToggleRecord", &mut s.hotkey_toggle_record),
             ("hotkeyToggleCloud", &mut s.hotkey_toggle_cloud),
             ("hotkeyPauseResume", &mut s.hotkey_pause_resume),
-            ("hotkeyStart", &mut s.hotkey_start),
-            ("hotkeyStop", &mut s.hotkey_stop),
             ("hotkeyCancel", &mut s.hotkey_cancel),
         ] {
             if let Some(list) = crate::hotkeys::accelerator_list(raw.remove(key).as_ref()) {
@@ -972,8 +964,6 @@ mod tests {
         assert_eq!(d.hotkey_toggle_record, vec!["Control+Alt+K"]);
         assert!(d.hotkey_toggle_cloud.is_empty());
         assert!(d.hotkey_pause_resume.is_empty());
-        assert!(d.hotkey_start.is_empty());
-        assert!(d.hotkey_stop.is_empty());
         assert_eq!(d.hotkey_cancel, vec!["Escape"]);
         assert!(d.save_history);
         assert_eq!(d.ui_language, UiLang::En);
@@ -1070,11 +1060,9 @@ mod tests {
       "pressEnterAfter": true,
       "addSpaceAfter": false,
       "desktopNotification": true,
-      "hotkeyToggleRecord": ["Control+Alt+J", "Mouse4"],
+      "hotkeyToggleRecord": ["Control+Alt+J", "3x+Mouse4"],
       "hotkeyToggleCloud": ["Control+Alt+B"],
       "hotkeyPauseResume": ["Control+Alt+P"],
-      "hotkeyStart": ["Mouse5"],
-      "hotkeyStop": ["Double+Mouse5"],
       "hotkeyCancel": ["F8", "Mouse5"],
       "saveHistory": false,
       "uiLanguage": "sr",

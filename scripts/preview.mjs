@@ -59,7 +59,6 @@ const MOCK = `
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
-    hotkeyStart: [], hotkeyStop: [],
     hotkeyCancel: ['Escape'], cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
     pauseOnFullscreen: false, paused: false,
@@ -70,10 +69,11 @@ const MOCK = `
     settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
     settings.hotkeyCancel = ['Escape', 'Mouse5'];
   }
-  // ?hotkeys=split — start on Mouse 5, stop on Mouse 5 pressed twice.
-  if (qs.get('hotkeys') === 'split') {
-    settings.hotkeyStart = ['Mouse5'];
-    settings.hotkeyStop = ['Double+Mouse5'];
+  // ?hotkeys=counted — one button, three press counts.
+  if (qs.get('hotkeys') === 'counted') {
+    settings.hotkeyToggleRecord = ['Mouse5', 'Control+Alt+K'];
+    settings.hotkeyPauseResume = ['3x+Mouse5'];
+    settings.hotkeyToggleCloud = ['Double+Mouse5'];
   }
   // ?keys=none|openai|eleven|both — which API keys are saved (default openai).
   // Saving or removing one in the window flips it, so the model page can be
