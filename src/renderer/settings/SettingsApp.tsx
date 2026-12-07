@@ -368,7 +368,13 @@ const HotkeyField: React.FC<{
           if (e.repeat) return;
           if (e.key === 'Escape') { cancel(); return; }
           const accel = toAccelerator(e);
-          if (accel) press(accel);
+          if (accel) { press(accel); return; }
+          // A bare key would fire every time it is typed. Said here, where it
+          // was pressed, rather than in a paragraph nobody reads first.
+          if (!['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+            const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+            setRefused(t(lang, 'settings.hotkey.needsMod', { key }));
+          }
         }}
         // The left button is how the field is opened in the first place, and is
         // never bindable — everything else on the mouse is fair game.
@@ -1477,7 +1483,6 @@ export const SettingsApp: React.FC = () => {
               )}
             </HotkeyList>
           </Row>
-          <p className="sv-foothint">{t(uiLang, 'settings.hotkey.foot')}</p>
         </Section>
         )}
 
