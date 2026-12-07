@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, RotateCcw, Trash2, Copy, Check, Power, Search, X,
-  Home, Mic, Type, Boxes, Keyboard, CircleDot, History, Settings, Square, Play, KeyRound,
+  Home, Mic, Type, Boxes, Keyboard, CircleDot, History, Settings, Square, Play, KeyRound, Plus,
   type LucideIcon,
 } from 'lucide-react';
 import { Section, Row, Switch, SwitchRow, Segmented, Slider, SearchProvider } from './controls';
@@ -13,7 +13,7 @@ import type {
   UserSettings, HistoryEntry, PublicConfig, VoiceBubbleState, UsageStats,
   RecordingMode, OutputMode, CloudPosition, ThemePref, DictationLang, MicSensitivity, NoiseSuppression, CueSound,
   DisplayInfo, CloudDisplay,
-  SystemCheck, LocalModelInfo, ScanStatus,
+  SystemCheck, LocalModelInfo, ScanStatus, HotkeyProfile,
 } from '../../shared/types';
 import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
@@ -421,6 +421,109 @@ const HOTKEY_LABEL: Record<HotkeyKey, string> = {
   hotkeyCancel: 'settings.hotkey.cancel.label',
 };
 
+/** What a profile is called on its tab. */
+function profileLabel(lang: UiLang, p: HotkeyProfile, i: number): string {
+  return p.name || (i === 0 ? t(lang, 'settings.profile.default') : t(lang, 'settings.profile.new', { n: i + 1 }));
+}
+
+/** The shortcut profiles, as tabs above the shortcuts. A tab puts its set of
+ *  shortcuts in use; + makes a new one from a copy of the active set. The
+ *  active one can be renamed — from the link beside the tabs, or by a double
+ *  click on its tab — and deleted, after a second click that says what goes. */
+const ProfileTabs: React.FC<{
+  lang: UiLang;
+  profiles: HotkeyProfile[];
+  activeId: string;
+  onSwitch: (id: string) => void;
+  onAdd: () => void;
+  onRename: (id: string, name: string) => void;
+  onRemove: (id: string) => void;
+}> = ({ lang, profiles, activeId, onSwitch, onAdd, onRename, onRemove }) => {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => { setConfirming(false); }, [activeId]);
+  const activeIndex = profiles.findIndex((p) => p.id === activeId);
+  const active = profiles[activeIndex];
+  const startRename = (p: HotkeyProfile, i: number) => {
+    setConfirming(false);
+    setEditing(p.id);
+    setDraft(profileLabel(lang, p, i));
+  };
+  const finish = (save: boolean) => {
+    const i = profiles.findIndex((p) => p.id === editing);
+    // An unchanged name is not saved: "Default" stays a label in the
+    // person's language instead of becoming a name in this one.
+    if (save && i >= 0 && draft.trim() && draft.trim() !== profileLabel(lang, profiles[i], i)) {
+      onRename(profiles[i].id, draft.trim());
+    }
+    setEditing(null);
+  };
+  return (
+    <div className="sv-profiles">
+      <div className="sv-seg compact sv-profile-tabs" role="radiogroup" aria-label={t(lang, 'settings.profile.label')}>
+        {profiles.map((p, i) => (editing === p.id ? (
+          <input
+            key={p.id}
+            className="sv-seg-btn on sv-profile-name"
+            autoFocus
+            value={draft}
+            maxLength={32}
+            size={Math.max(4, draft.length)}
+            aria-label={t(lang, 'settings.profile.rename')}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') finish(true);
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+            }}
+            onBlur={() => finish(true)}
+          />
+        ) : (
+          <button
+            key={p.id}
+            type="button"
+            role="radio"
+            aria-checked={p.id === activeId}
+            className={`sv-seg-btn${p.id === activeId ? ' on' : ''}`}
+            onClick={() => { if (p.id !== activeId) onSwitch(p.id); }}
+            onDoubleClick={() => startRename(p, i)}
+          >
+            {profileLabel(lang, p, i)}
+          </button>
+        )))}
+        <button
+          type="button"
+          className="sv-seg-btn sv-profile-add"
+          title={t(lang, 'settings.profile.add')}
+          aria-label={t(lang, 'settings.profile.add')}
+          onClick={() => { setConfirming(false); onAdd(); }}
+        >
+          <Plus size={14} />
+        </button>
+      </div>
+      {active && editing === null && (
+        <div className="sv-profile-actions">
+          {confirming ? (
+            <>
+              <span className="sv-profile-ask">{t(lang, 'settings.profile.confirm', { name: profileLabel(lang, active, activeIndex) })}</span>
+              <button type="button" className="sv-link sv-hotkey-reset strong" onClick={() => { setConfirming(false); onRemove(active.id); }}>{t(lang, 'settings.profile.delete')}</button>
+              <button type="button" className="sv-link sv-hotkey-reset" onClick={() => setConfirming(false)}>{t(lang, 'settings.profile.keep')}</button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="sv-link sv-hotkey-reset" onClick={() => startRename(active, activeIndex)}>{t(lang, 'settings.profile.rename')}</button>
+              {profiles.length > 1 && (
+                <button type="button" className="sv-link sv-hotkey-reset" onClick={() => setConfirming(true)}>{t(lang, 'settings.profile.delete')}</button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const HotkeyList: React.FC<{
   lang: UiLang;
   values: string[];
@@ -823,6 +926,22 @@ export const SettingsApp: React.FC = () => {
       return null;
     } catch { return t(uiLang, 'settings.hotkey.failed'); }
   }, [flash, patch, uiLang]);
+
+  /** A change to the shortcut profiles. The host swaps the shortcuts in use
+   *  and registers them; the settings it answers with are the new truth. */
+  const profileOp = useCallback(async (op: 'switch' | 'add' | 'rename' | 'remove', id = '', name = '') => {
+    try {
+      const next = await window.spaleVoice.hotkeyProfile?.(op, id, name);
+      if (next) setSettings(next);
+    } catch { flash('err', t(uiLang, 'settings.toast.failed.save')); }
+  }, [flash, uiLang]);
+  /** A new profile is named "Profile N" with the first N no tab shows yet. */
+  const addProfile = useCallback(() => {
+    const shown = (settings?.hotkeyProfiles ?? []).map((p, i) => profileLabel(uiLang, p, i));
+    let n = (settings?.hotkeyProfiles?.length ?? 0) + 1;
+    while (shown.includes(t(uiLang, 'settings.profile.new', { n }))) n += 1;
+    void profileOp('add', '', t(uiLang, 'settings.profile.new', { n }));
+  }, [profileOp, settings?.hotkeyProfiles, uiLang]);
 
   /** Read the snapshot again after a key was saved or removed: it is the only
    *  thing that says whether the selected model can run now. */
@@ -1457,6 +1576,17 @@ export const SettingsApp: React.FC = () => {
         {/* ══ SHORTCUTS ══════════════════════════════════════════════════════ */}
         {on('shortcuts') && (
         <Section label={t(uiLang, 'sec.hotkeys')} plain>
+          {!searching && (s.hotkeyProfiles?.length ?? 0) > 0 && (
+            <ProfileTabs
+              lang={uiLang}
+              profiles={s.hotkeyProfiles}
+              activeId={s.hotkeyProfileId}
+              onSwitch={(id) => void profileOp('switch', id)}
+              onAdd={addProfile}
+              onRename={(id, name) => void profileOp('rename', id, name)}
+              onRemove={(id) => void profileOp('remove', id)}
+            />
+          )}
           <Row
             label={t(uiLang, 'settings.hotkey.record.label')}
             desc={t(uiLang, 'settings.hotkey.record.desc')}

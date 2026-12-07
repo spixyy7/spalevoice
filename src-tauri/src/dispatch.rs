@@ -254,6 +254,15 @@ pub fn dispatch(
             crate::relay::broadcast_config(app);
             json!({ "ok": true })
         }
+        // Shortcut profiles: (op, id, name). Answers the settings either way.
+        "hotkeyProfile" => {
+            let s = crate::config::settings();
+            let arg = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("");
+            match crate::config::hotkey_profile_patch(&s, arg(0), arg(1), arg(2)) {
+                Some(patch) => apply_settings_patch(app, &patch),
+                None => s,
+            }
+        }
         "suspendHotkeys" => {
             crate::relay::suspend_hotkeys(app, b(args, 0));
             Value::Null

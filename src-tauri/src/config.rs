@@ -661,6 +661,7 @@ pub fn migrate(raw: &Value) -> Value {
     let cancel = crate::hotkeys::accelerator_list(merged.get("hotkeyCancel"))
         .unwrap_or_else(|| vec!["Escape".to_string()]);
     merged.insert("hotkeyCancel".to_string(), json!(cancel));
+    migrate_hotkey_profiles(&mut merged);
     let sensitivity_ok = merged
         .get("micSensitivity")
         .and_then(|v| v.as_str())
@@ -841,6 +842,158 @@ pub fn settings() -> Value {
 }
 
 /// Merge a partial patch, persist, and return the new full settings.
+// ─── Shortcut profiles ───────────────────────────────────────────────────────
+//
+// A profile is a named set of shortcuts. The shortcuts at the top level of the
+// settings are the ones in use — every other part of the app reads them there
+// and need not know profiles exist — and they belong to the active profile,
+// whose entry in `hotkeyProfiles` is brought up to date on every save.
+// Switching puts another profile's set at the top level.
+
+/// The settings a shortcut profile holds.
+pub const PROFILE_HOTKEYS: [&str; 4] =
+    ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyCancel"];
+
+/// Long enough for any name a person would give a set of shortcuts, short
+/// enough that a tab cannot push the others off the page.
+pub const PROFILE_NAME_MAX: usize = 32;
+
+fn profile_name(raw: &str) -> String {
+    raw.trim().chars().take(PROFILE_NAME_MAX).collect()
+}
+
+/// One set of shortcuts, every list in the shape the top level keeps it in.
+fn profile_hotkeys(from: Option<&Value>) -> Value {
+    let get = |k: &str| from.and_then(|v| v.get(k));
+    let cancel = crate::hotkeys::accelerator_list(get("hotkeyCancel"))
+        .unwrap_or_else(|| vec!["Escape".to_string()]);
+    json!({
+        "hotkeyToggleRecord": crate::hotkeys::accelerators(get("hotkeyToggleRecord")),
+        "hotkeyToggleCloud": crate::hotkeys::accelerators(get("hotkeyToggleCloud")),
+        "hotkeyPauseResume": crate::hotkeys::accelerators(get("hotkeyPauseResume")),
+        "hotkeyCancel": cancel,
+    })
+}
+
+/// The shortcuts in use, as a profile holds them.
+fn live_hotkeys(s: &Map<String, Value>) -> Value {
+    let mut m = Map::new();
+    for k in PROFILE_HOTKEYS {
+        m.insert(k.to_string(), s.get(k).cloned().unwrap_or_else(|| json!([])));
+    }
+    Value::Object(m)
+}
+
+/// Every config has at least one profile, and an active one: a config from
+/// before profiles gets one, unnamed (Settings calls it Default), holding the
+/// shortcuts it already had.
+fn migrate_hotkey_profiles(merged: &mut Map<String, Value>) {
+    let live = live_hotkeys(merged);
+    let mut profiles: Vec<Value> = Vec::new();
+    if let Some(Value::Array(list)) = merged.get("hotkeyProfiles") {
+        for p in list {
+            let Some(id) = p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            if profiles.iter().any(|q| q["id"] == id) {
+                continue;
+            }
+            profiles.push(json!({
+                "id": id,
+                "name": profile_name(p.get("name").and_then(Value::as_str).unwrap_or("")),
+                "hotkeys": profile_hotkeys(p.get("hotkeys")),
+            }));
+        }
+    }
+    if profiles.is_empty() {
+        profiles.push(json!({ "id": "p1", "name": "", "hotkeys": live.clone() }));
+    }
+    let wanted = merged.get("hotkeyProfileId").and_then(Value::as_str).unwrap_or("");
+    let active = if profiles.iter().any(|p| p["id"] == wanted) {
+        wanted.to_string()
+    } else {
+        profiles[0]["id"].as_str().unwrap_or("p1").to_string()
+    };
+    for p in profiles.iter_mut() {
+        if p["id"] == active.as_str() {
+            p["hotkeys"] = live.clone();
+        }
+    }
+    merged.insert("hotkeyProfiles".to_string(), Value::Array(profiles));
+    merged.insert("hotkeyProfileId".to_string(), json!(active));
+}
+
+fn profile_index(profiles: &[Value], id: &str) -> Option<usize> {
+    profiles.iter().position(|p| p["id"] == id)
+}
+
+/// A change to the shortcut profiles — `switch`, `add`, `rename` or `remove` —
+/// as the settings patch that makes it. None when there is nothing to do: an
+/// unknown profile, an empty name, the last profile asked to go.
+///
+/// A new profile starts as a copy of the active one and becomes active, so
+/// making one never leaves a person without the shortcut they dictate with.
+/// Removing the active profile makes the one before it active.
+pub fn hotkey_profile_patch(s: &Value, op: &str, id: &str, name: &str) -> Option<Value> {
+    let top = s.as_object()?;
+    let mut profiles: Vec<Value> = top.get("hotkeyProfiles")?.as_array()?.clone();
+    let active = top.get("hotkeyProfileId")?.as_str()?.to_string();
+    let live = live_hotkeys(top);
+    if let Some(i) = profile_index(&profiles, &active) {
+        profiles[i]["hotkeys"] = live.clone();
+    }
+    let load = |patch: &mut Map<String, Value>, p: &Value| {
+        for k in PROFILE_HOTKEYS {
+            patch.insert(k.to_string(), p["hotkeys"].get(k).cloned().unwrap_or_else(|| json!([])));
+        }
+    };
+    let mut patch = Map::new();
+    match op {
+        "switch" => {
+            let i = profile_index(&profiles, id)?;
+            if id == active {
+                return None;
+            }
+            load(&mut patch, &profiles[i]);
+            patch.insert("hotkeyProfileId".to_string(), json!(id));
+        }
+        "add" => {
+            let n = profiles
+                .iter()
+                .filter_map(|p| p["id"].as_str()?.strip_prefix('p')?.parse::<u64>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let new_id = format!("p{n}");
+            profiles.push(json!({ "id": new_id, "name": profile_name(name), "hotkeys": live }));
+            patch.insert("hotkeyProfileId".to_string(), json!(new_id));
+        }
+        "rename" => {
+            let i = profile_index(&profiles, id)?;
+            let name = profile_name(name);
+            if name.is_empty() || profiles[i]["name"] == name.as_str() {
+                return None;
+            }
+            profiles[i]["name"] = json!(name);
+        }
+        "remove" => {
+            if profiles.len() < 2 {
+                return None;
+            }
+            let i = profile_index(&profiles, id)?;
+            profiles.remove(i);
+            if id == active {
+                let next = profiles[i.saturating_sub(1)].clone();
+                load(&mut patch, &next);
+                patch.insert("hotkeyProfileId".to_string(), next["id"].clone());
+            }
+        }
+        _ => return None,
+    }
+    patch.insert("hotkeyProfiles".to_string(), Value::Array(profiles));
+    Some(Value::Object(patch))
+}
+
 pub fn patch_settings(patch: &Value) -> Value {
     let mut merged = match load_settings(false) {
         Value::Object(m) => m,
@@ -2092,5 +2245,81 @@ mod theme_tests {
             };
             assert!(t == "dark" || t == "light", "{pref} -> {t}");
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    /// What a save does with a patch: merge it in, then migrate.
+    fn apply(s: &Value, patch: &Value) -> Value {
+        let mut m = s.as_object().unwrap().clone();
+        for (k, v) in patch.as_object().unwrap() {
+            m.insert(k.clone(), v.clone());
+        }
+        migrate(&Value::Object(m))
+    }
+
+    #[test]
+    fn a_config_from_before_profiles_gets_one_holding_its_shortcuts() {
+        let s = migrate(&json!({ "hotkeyToggleRecord": ["Control+K"], "hotkeyCancel": ["Double+Control+K"] }));
+        assert_eq!(s["hotkeyProfileId"], json!("p1"));
+        let p = &s["hotkeyProfiles"][0];
+        assert_eq!(p["name"], json!(""));
+        assert_eq!(p["hotkeys"]["hotkeyToggleRecord"], json!(["Control+K"]));
+        assert_eq!(p["hotkeys"]["hotkeyCancel"], json!(["Double+Control+K"]));
+        // A dangling active id falls back to the first profile.
+        let s = migrate(&json!({ "hotkeyProfiles": [{ "id": "p4", "name": "Games" }], "hotkeyProfileId": "p9" }));
+        assert_eq!(s["hotkeyProfileId"], json!("p4"));
+    }
+
+    #[test]
+    fn profiles_keep_their_own_shortcuts() {
+        let s = migrate(&json!({ "hotkeyToggleRecord": ["Control+K"], "hotkeyPauseResume": ["Mouse4"] }));
+        // A new profile copies the active one and becomes active.
+        let s = apply(&s, &hotkey_profile_patch(&s, "add", "", "  Games  ").unwrap());
+        assert_eq!(s["hotkeyProfileId"], json!("p2"));
+        assert_eq!(s["hotkeyProfiles"][1]["name"], json!("Games"));
+        assert_eq!(s["hotkeyToggleRecord"], json!(["Control+K"]));
+        // Changed in Games: the change lands in Games' entry on save.
+        let s = apply(&s, &json!({ "hotkeyToggleRecord": ["Mouse5"], "hotkeyPauseResume": [] }));
+        assert_eq!(s["hotkeyProfiles"][1]["hotkeys"]["hotkeyToggleRecord"], json!(["Mouse5"]));
+        assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyToggleRecord"], json!(["Control+K"]));
+        // Back to the first: its shortcuts come back, Games keeps its own.
+        let s = apply(&s, &hotkey_profile_patch(&s, "switch", "p1", "").unwrap());
+        assert_eq!(s["hotkeyProfileId"], json!("p1"));
+        assert_eq!(s["hotkeyToggleRecord"], json!(["Control+K"]));
+        assert_eq!(s["hotkeyPauseResume"], json!(["Mouse4"]));
+        let s = apply(&s, &hotkey_profile_patch(&s, "switch", "p2", "").unwrap());
+        assert_eq!(s["hotkeyToggleRecord"], json!(["Mouse5"]));
+        assert_eq!(s["hotkeyPauseResume"], json!([]));
+        // Switching to the active one, or to nothing, does nothing.
+        assert!(hotkey_profile_patch(&s, "switch", "p2", "").is_none());
+        assert!(hotkey_profile_patch(&s, "switch", "p7", "").is_none());
+    }
+
+    #[test]
+    fn rename_and_remove() {
+        let s = migrate(&json!({ "hotkeyToggleRecord": ["Control+K"] }));
+        let s = apply(&s, &hotkey_profile_patch(&s, "add", "", "Games").unwrap());
+        let s = apply(&s, &hotkey_profile_patch(&s, "rename", "p1", "Work").unwrap());
+        assert_eq!(s["hotkeyProfiles"][0]["name"], json!("Work"));
+        assert!(hotkey_profile_patch(&s, "rename", "p1", "   ").is_none(), "a name cannot be emptied");
+        let long = "x".repeat(80);
+        let r = apply(&s, &hotkey_profile_patch(&s, "rename", "p2", &long).unwrap());
+        assert_eq!(r["hotkeyProfiles"][1]["name"].as_str().unwrap().chars().count(), PROFILE_NAME_MAX);
+        // Removing the active profile makes the one before it active, and
+        // puts its shortcuts in use.
+        let s = apply(&s, &json!({ "hotkeyToggleRecord": ["Mouse5"] }));
+        let s = apply(&s, &hotkey_profile_patch(&s, "remove", "p2", "").unwrap());
+        assert_eq!(s["hotkeyProfileId"], json!("p1"));
+        assert_eq!(s["hotkeyToggleRecord"], json!(["Control+K"]));
+        assert_eq!(s["hotkeyProfiles"].as_array().unwrap().len(), 1);
+        // The last one stays.
+        assert!(hotkey_profile_patch(&s, "remove", "p1", "").is_none());
+        // Ids are not reused while a higher one is still there.
+        let s = apply(&s, &hotkey_profile_patch(&s, "add", "", "A").unwrap());
+        assert_eq!(s["hotkeyProfileId"], json!("p2"));
     }
 }

@@ -59,7 +59,9 @@ const MOCK = `
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
-    hotkeyCancel: ['Escape'], cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
+    hotkeyCancel: ['Escape'],
+    hotkeyProfiles: [{ id: 'p1', name: '', hotkeys: {} }], hotkeyProfileId: 'p1',
+    cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
     pauseOnFullscreen: false, paused: false,
   };
@@ -68,6 +70,16 @@ const MOCK = `
   if (qs.get('hotkeys') === 'several') {
     settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
     settings.hotkeyCancel = ['Escape', 'Mouse5'];
+  }
+  // ?profiles=some — three shortcut profiles, the second one in use.
+  if (qs.get('profiles') === 'some') {
+    settings.hotkeyProfiles = [
+      { id: 'p1', name: '', hotkeys: { hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: [], hotkeyPauseResume: [], hotkeyCancel: ['Escape'] } },
+      { id: 'p2', name: 'Games', hotkeys: {} },
+      { id: 'p3', name: 'Work', hotkeys: { hotkeyToggleRecord: ['Mouse5'], hotkeyToggleCloud: [], hotkeyPauseResume: ['Mouse4'], hotkeyCancel: ['Escape'] } },
+    ];
+    settings.hotkeyProfileId = 'p2';
+    settings.hotkeyToggleRecord = ['Control+Shift+Space'];
   }
   // ?hotkeys=counted — one button, three press counts.
   if (qs.get('hotkeys') === 'counted') {
@@ -192,6 +204,33 @@ const MOCK = `
     ] : [],
     patchSettings: async (p) => Object.assign({}, Object.assign(settings, p)),
     setHotkey: async (list, key = 'hotkeyToggleRecord') => { settings[key] = list; return { ok: true }; },
+    // The host's profile rules, enough of them to drive the tabs.
+    hotkeyProfile: async (op, id = '', name = '') => {
+      const keys = ['hotkeyToggleRecord', 'hotkeyToggleCloud', 'hotkeyPauseResume', 'hotkeyCancel'];
+      const live = () => Object.fromEntries(keys.map((k) => [k, [...settings[k]]]));
+      const load = (p) => keys.forEach((k) => { settings[k] = [...(p.hotkeys?.[k] ?? (k === 'hotkeyCancel' ? ['Escape'] : []))]; });
+      const list = settings.hotkeyProfiles;
+      const cur = list.find((p) => p.id === settings.hotkeyProfileId);
+      if (cur) cur.hotkeys = live();
+      if (op === 'switch') {
+        const p = list.find((q) => q.id === id);
+        if (p) { load(p); settings.hotkeyProfileId = id; }
+      } else if (op === 'add') {
+        const n = Math.max(0, ...list.map((p) => Number(p.id.slice(1)) || 0)) + 1;
+        list.push({ id: 'p' + n, name: name.trim().slice(0, 32), hotkeys: live() });
+        settings.hotkeyProfileId = 'p' + n;
+      } else if (op === 'rename') {
+        const p = list.find((q) => q.id === id);
+        if (p && name.trim()) p.name = name.trim().slice(0, 32);
+      } else if (op === 'remove' && list.length > 1) {
+        const i = list.findIndex((q) => q.id === id);
+        if (i >= 0) {
+          list.splice(i, 1);
+          if (id === settings.hotkeyProfileId) { const p = list[Math.max(0, i - 1)]; load(p); settings.hotkeyProfileId = p.id; }
+        }
+      }
+      return JSON.parse(JSON.stringify(settings));
+    },
     onSettingsChanged: off,
     getConfig: async () => config(),
     onConfigChanged: off,

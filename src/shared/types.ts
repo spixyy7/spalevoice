@@ -234,6 +234,18 @@ export interface SavedServer {
   model: string;
 }
 
+/** A named set of shortcuts. An empty name is shown as "Default". */
+export interface HotkeyProfile {
+  id: string;
+  name: string;
+  hotkeys: {
+    hotkeyToggleRecord: string[];
+    hotkeyToggleCloud: string[];
+    hotkeyPauseResume: string[];
+    hotkeyCancel: string[];
+  };
+}
+
 export interface UserSettings {
   // ── Voice input ──
   model: string;
@@ -310,6 +322,10 @@ export interface UserSettings {
    *  held ONLY while recording — it defaults to Escape, and a global Escape the
    *  rest of the time would eat every dialog the person tries to close. */
   hotkeyCancel: string[];
+  /** Named sets of the four shortcut lists above. The lists above are the
+   *  active profile's; its entry here is kept up to date by the host. */
+  hotkeyProfiles: HotkeyProfile[];
+  hotkeyProfileId: string;
 
   // ── History ──
   saveHistory: boolean;
@@ -422,6 +438,9 @@ export interface SpaleVoiceApi {
   /** Let go of every hotkey while a shortcut field listens (true), and take
    *  them back (false). The host takes them back on its own after 30 s. */
   suspendHotkeys?: (on: boolean) => Promise<void>;
+  /** Shortcut profiles: switch to one, add one (a copy of the active set,
+   *  made active), rename or remove one. Answers the settings afterwards. */
+  hotkeyProfile?: (op: 'switch' | 'add' | 'rename' | 'remove', id?: string, name?: string) => Promise<UserSettings>;
   setModel: (model: string) => Promise<{ ok: boolean }>;
   setMic: (deviceId: string) => Promise<{ ok: boolean }>;
   onConfigChanged: (cb: (cfg: PublicConfig) => void) => () => void;
