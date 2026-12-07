@@ -933,14 +933,12 @@ export const SettingsApp: React.FC = () => {
   // The first of the record shortcuts is the one the window names.
   const combo = prettyAccel(s.hotkeyToggleRecord[0] ?? '');
   // No binding may belong to two actions. One press and three presses of the
-  // same keys are two bindings, so Mouse 5 can toggle recording while 3× Mouse 5
-  // pauses — except against the cancel key, which only arms over keys nothing
-  // else is using, and so is compared by the keys alone.
+  // same keys are two bindings, so Ctrl+K can start and stop while 2× Ctrl+K
+  // cancels, and Mouse 5 can toggle recording while 3× Mouse 5 pauses.
   const usedBy = (self: HotkeyKey) => (accel: string): string | null => {
     const other = (Object.keys(HOTKEY_LABEL) as HotkeyKey[]).find((k) => {
       if (k === self) return false;
-      const same = k === 'hotkeyCancel' || self === 'hotkeyCancel' ? sameKeys : sameAccelerator;
-      return (s[k] ?? []).some((v) => same(v, accel));
+      return (s[k] ?? []).some((v) => sameAccelerator(v, accel));
     });
     return other ? t(uiLang, HOTKEY_LABEL[other]) : null;
   };

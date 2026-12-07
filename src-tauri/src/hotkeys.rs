@@ -143,6 +143,13 @@ pub fn same_base(a: &str, b: &str) -> bool {
     base_of(a) == base_of(b)
 }
 
+/// The same binding: the same keys, pressed the same number of times. No
+/// binding may do two jobs; the same keys pressed a different number of
+/// times may.
+pub fn same_binding(a: &str, b: &str) -> bool {
+    same_base(a, b) && presses_of(a) == presses_of(b)
+}
+
 fn is_mouse_key(key: &str) -> bool {
     MOUSE_BUTTONS.contains(&key)
 }
@@ -639,6 +646,8 @@ mod tests {
         assert!(same_base("Double+alt+ctrl+k", "Control+Alt+K"));
         assert!(!same_base("Mouse5", "Mouse4"));
         assert_eq!(base_of("5x+Shift+Control+x"), "Control+Shift+X");
+        assert!(same_binding("Double+Control+K", "2x+ctrl+k"));
+        assert!(!same_binding("Control+K", "Double+Control+K"));
     }
 
     fn at(n: u64) -> std::time::Instant {

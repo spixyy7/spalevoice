@@ -528,29 +528,38 @@ type Handler = std::sync::Arc<dyn Fn() + Send + Sync>;
 /// count is complete. The plugin registers with
 /// MOD_NOREPEAT, so holding the keys down is one press, never several.
 struct KeyGroup {
-    /// Each binding's press count, and what it does.
-    bindings: Vec<(u32, Handler)>,
+    /// Each binding's press count, what it does, and whether it is the cancel
+    /// key's — which comes and goes with every dictation, and must leave the
+    /// rest of the group behind when it goes.
+    bindings: Vec<(u32, Handler, bool)>,
     run: crate::hotkeys::PressRun,
 }
 
 impl KeyGroup {
+    /// Takes the cancel key's bindings off; answers whether anything is left.
+    fn drop_cancel(&mut self) -> bool {
+        self.bindings.retain(|(_, _, cancel)| !cancel);
+        self.run.reset();
+        !self.bindings.is_empty()
+    }
+
     /// A press: what fires now, and whether a shorter count is waiting to see
     /// if the presses stop.
     fn press(&mut self) -> (Vec<Handler>, bool) {
-        let counts: Vec<u32> = self.bindings.iter().map(|(n, _)| *n).collect();
+        let counts: Vec<u32> = self.bindings.iter().map(|(n, _, _)| *n).collect();
         let complete = self.run.press(std::time::Instant::now(), &counts);
         let fire = self
             .bindings
             .iter()
-            .filter(|(n, _)| Some(*n) == complete)
-            .map(|(_, f)| f.clone())
+            .filter(|(n, _, _)| Some(*n) == complete)
+            .map(|(_, f, _)| f.clone())
             .collect();
         (fire, self.run.waiting())
     }
 
     fn settle(&mut self) -> Vec<Handler> {
         let Some(n) = self.run.settle(std::time::Instant::now()) else { return Vec::new() };
-        self.bindings.iter().filter(|(c, _)| *c == n).map(|(_, f)| f.clone()).collect()
+        self.bindings.iter().filter(|(c, _, _)| *c == n).map(|(_, f, _)| f.clone()).collect()
     }
 }
 
@@ -563,6 +572,10 @@ fn key_groups() -> &'static Mutex<std::collections::HashMap<String, Arc<Mutex<Ke
 /// without throwing. Settings reports a clash separately, through
 /// `hotkey_registered`.
 fn register(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>) -> bool {
+    register_as(app, accel, down, up, false)
+}
+
+fn register_as(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>, cancel: bool) -> bool {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     if accel.is_empty() {
         return false;
@@ -577,11 +590,11 @@ fn register(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>) ->
     let presses = crate::hotkeys::presses_of(accel);
     let mut groups = key_groups().lock().unwrap();
     if let Some(group) = groups.get(&parsed) {
-        group.lock().unwrap().bindings.push((presses, down));
+        group.lock().unwrap().bindings.push((presses, down, cancel));
         return true;
     }
     let group = Arc::new(Mutex::new(KeyGroup {
-        bindings: vec![(presses, down)],
+        bindings: vec![(presses, down, cancel)],
         run: crate::hotkeys::PressRun::default(),
     }));
     let fired = group.clone();
@@ -679,11 +692,11 @@ fn arm_cancel(app: &AppHandle) {
         .collect();
     let mut armed = Vec::new();
     for accel in crate::hotkeys::accelerators(s.get("hotkeyCancel")) {
-        // Never steal a key that is already doing another job here:
-        // unregistering it afterwards would take the other binding down with it.
-        // Compared by the keys underneath: a 2×, 3×… press of a key another
-        // action has is the same registration, and goes down with it too.
-        if taken.iter().any(|t| crate::hotkeys::same_base(t, &accel)) {
+        // Never steal a binding that is already doing another job here. The
+        // same keys pressed another number of times are fine: the cancel key
+        // joins their registration, and leaves it alone when it goes — Ctrl+K
+        // can start and stop while 2× Ctrl+K throws the dictation away.
+        if taken.iter().any(|t| crate::hotkeys::same_binding(t, &accel)) {
             crate::logline(&format!(
                 "[cancel] \"{accel}\" is already bound to something else — not arming"
             ));
@@ -691,7 +704,7 @@ fn arm_cancel(app: &AppHandle) {
         }
         let a = app.clone();
         let fire: Handler = std::sync::Arc::new(move || cancel(&a, "hotkey"));
-        if register(app, &accel, fire, None) {
+        if register_as(app, &accel, fire, None, true) {
             armed.push(accel);
         }
     }
@@ -705,8 +718,18 @@ fn disarm_cancel(app: &AppHandle) {
         if crate::hotkeys::is_mouse_accelerator(&accel) {
             crate::hotkeys::unregister_mouse(&accel);
         } else if let Some(a) = to_plugin_accelerator(&accel) {
-            key_groups().lock().unwrap().remove(&a);
-            let _ = app.global_shortcut().unregister(a.as_str());
+            // Only the OS registration goes when nothing else hangs off it.
+            let gone = {
+                let mut groups = key_groups().lock().unwrap();
+                let left = groups.get(&a).is_some_and(|g| g.lock().unwrap().drop_cancel());
+                if !left {
+                    groups.remove(&a);
+                }
+                !left
+            };
+            if gone {
+                let _ = app.global_shortcut().unregister(a.as_str());
+            }
         }
     }
 }
@@ -756,6 +779,22 @@ pub fn set_online(app: &AppHandle, online: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cancel_key_leaves_the_rest_of_its_keys_behind() {
+        let noop: Handler = std::sync::Arc::new(|| {});
+        // Ctrl+K toggles; while dictating, 2× Ctrl+K cancels.
+        let mut g = KeyGroup {
+            bindings: vec![(1, noop.clone(), false), (2, noop.clone(), true)],
+            run: crate::hotkeys::PressRun::default(),
+        };
+        assert!(g.drop_cancel(), "the toggle is still there");
+        assert_eq!(g.bindings.len(), 1);
+        assert_eq!(g.bindings[0].0, 1);
+        // The cancel key alone: nothing left, the registration goes.
+        let mut g = KeyGroup { bindings: vec![(1, noop, true)], run: crate::hotkeys::PressRun::default() };
+        assert!(!g.drop_cancel());
+    }
 
     #[test]
     fn the_electron_alias_for_control_is_translated_for_the_plugin() {

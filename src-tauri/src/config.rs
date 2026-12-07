@@ -642,11 +642,7 @@ pub fn migrate(raw: &Value) -> Value {
     // They are gone; whatever was bound there keeps working, as a toggle.
     for key in ["hotkeyStart", "hotkeyStop"] {
         for accel in crate::hotkeys::accelerators(merged.get(key)) {
-            let same = |r: &String| {
-                crate::hotkeys::same_base(r, &accel)
-                    && crate::hotkeys::presses_of(r) == crate::hotkeys::presses_of(&accel)
-            };
-            if !record.iter().any(same) {
+            if !record.iter().any(|r| crate::hotkeys::same_binding(r, &accel)) {
                 record.push(accel);
             }
         }
