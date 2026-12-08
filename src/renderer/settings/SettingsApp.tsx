@@ -392,11 +392,10 @@ const HotkeyField: React.FC<{
         onContextMenu={(e) => { if (capturing) e.preventDefault(); }}
         onAuxClick={(e) => { if (capturing) e.preventDefault(); }}
       >
+        {/* Only what has been pressed so far: one press reads "Mouse 4", and
+            the count appears once there is a second press to count. */}
         {pending
-          ? t(lang, 'settings.hotkey.again', {
-            combo: prettyAccel(pending),
-            n: pressesOf(pending) + 1,
-          })
+          ? prettyAccel(pending)
           : capturing
             ? t(lang, MOUSE_HOTKEYS_OK ? 'settings.hotkey.capture.mouse' : 'settings.hotkey.capture.keys')
             : prettyAccel(value)}
