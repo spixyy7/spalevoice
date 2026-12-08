@@ -1,7 +1,30 @@
-# SpaleVoice
+<p align="center">
+  <img src="assets/icon.png" width="128" height="128" alt="SpaleVoice">
+</p>
 
-Voice dictation for Windows. Press a shortcut, talk, and what you said is typed
-into whatever field has focus: your editor, a browser bar, a chat box, anything.
+<h1 align="center">SpaleVoice</h1>
+
+<p align="center">
+  <b>Talk, and it types.</b><br>
+  Voice dictation for Windows, with the cloud, your own server or a model on your computer.
+</p>
+
+<p align="center">
+  <a href="https://github.com/spixyy7/spalevoice/releases/latest"><b>Download</b></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#using-it">Using it</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#privacy">Privacy</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#building-from-source">Build from source</a>
+  &nbsp;&middot;&nbsp;
+  <a href="LICENSE">MIT licence</a>
+</p>
+
+<br>
+
+Press a shortcut, talk, and what you said is typed into whatever field has focus:
+your editor, a browser bar, a chat box, anything.
 
 You choose who does the listening:
 
@@ -15,7 +38,7 @@ You choose who does the listening:
   and two Serbian fine-tunes), NVIDIA Parakeet or Cohere Transcribe, downloaded
   once from their publishers. Nothing leaves the machine and nothing is billed.
 
-No account, no licence key, no sign-in, and nothing is sent to us. It is free and
+No account, no sign-in, and nothing is sent to us. It is free and
 open source under the [MIT licence](LICENSE).
 
 ## Download
