@@ -1,7 +1,7 @@
 # SpaleVoice
 
-Voice dictation for Windows. Press a hotkey, talk, and what you said is typed into
-whatever field has focus: your editor, a browser bar, a chat box, anything.
+Voice dictation for Windows. Press a shortcut, talk, and what you said is typed
+into whatever field has focus: your editor, a browser bar, a chat box, anything.
 
 You choose who does the listening:
 
@@ -9,20 +9,26 @@ You choose who does the listening:
   `gpt-4o-mini-transcribe`) or ElevenLabs Scribe. You pay the provider directly;
   SpaleVoice adds nothing on top.
 - **Your own server.** Anything that implements OpenAI's
-  `POST /v1/audio/transcriptions`, at an address you enter.
+  `POST /v1/audio/transcriptions`. Save as many servers as you like, each under a
+  name, and switch between them.
 - **A model on your own computer.** Whisper (base, small, medium, large v3 turbo,
   and two Serbian fine-tunes), NVIDIA Parakeet or Cohere Transcribe, downloaded
   once from their publishers. Nothing leaves the machine and nothing is billed.
 
-No account, no licence key, no sign-in. It is free and open source under the
-[MIT licence](LICENSE).
+No account, no licence key, no sign-in, and nothing is sent to us. It is free and
+open source under the [MIT licence](LICENSE).
 
 ## Download
 
 Installers are on the [releases page](https://github.com/spixyy7/spalevoice/releases).
 Run `SpaleVoice_<version>_x64-setup.exe`; it installs for your Windows user only
-and needs no administrator rights. A new version is installed by running its
-installer over the old one. The app does not update itself.
+and needs no administrator rights. Each release lists the installer's SHA-256.
+
+- The installer is not code-signed. If Windows shows *Windows protected your PC*,
+  choose **More info**, then **Run anyway**.
+- A new version is installed by running its installer over the old one. Your
+  settings, keys, history and models stay. The app does not update itself;
+  Settings → App shows which version you have.
 
 Windows 10 or 11, 64-bit. WebView2 comes with Windows 11; the installer fetches it
 on Windows 10 if it is missing.
@@ -30,33 +36,71 @@ on Windows 10 if it is missing.
 ## Using it
 
 1. On first start, a short setup asks for the interface language, an API key
-   (skip it if you will use a local model) and a model.
-2. Press **Ctrl+Alt+K** anywhere, talk, and press it again. The text appears where
-   your cursor is.
-3. **Esc** while recording throws the whole dictation away, including what was
-   already typed.
+   (skip it if you will use a local model or your own server) and a model.
+2. Press **Ctrl+Alt+K** anywhere, talk, and press it again. The bubble opens and
+   the start sound plays once the microphone is really listening, so nothing said
+   while Windows wakes the device is lost.
+3. The text appears where your cursor is. It is pasted through the clipboard, and
+   whatever you had copied is put back afterwards. If the window will not take the
+   text, it stays on the clipboard and a notification says so.
+4. **Esc** while dictating throws the whole dictation away, including what was
+   already typed. Esc is only taken while you dictate; the rest of the time it
+   belongs to whatever you are using.
 
-Everything else is in Settings (click the tray icon):
+Everything else is in Settings (click the tray icon). The search box at the top
+finds a setting by name.
 
-- **Home**: whether dictation is ready, the microphone, the language.
-- **Dictation**: toggle or hold-to-talk, auto-stop, noise suppression, microphone
-  sensitivity, your own word list.
-- **Text**: type it in, copy it to the clipboard, or show it in a small window;
-  add a space or press Enter after.
-- **Models**: cloud models and keys, your own server, local model downloads.
-- **Shortcuts**: any key combination, or a spare mouse button (Mouse 4 / Mouse 5
-  on their own; right and middle click with a modifier). On a mouse button,
-  hold-to-talk is a real hold.
+- **Home**: whether dictation is ready, the model in use, the microphone, the
+  dictation language (Auto, Serbian, English or Chinese) and what you dictated last.
+- **Dictation**: toggle or hold-to-talk, stop after silence, microphone
+  sensitivity, custom vocabulary (names and words the model keeps getting wrong),
+  carrying context between phrases, noise suppression.
+- **Text**: type the text in, only copy it, or show it in a popup first. Remove
+  filler words: the built-in list (uh, um, hmm, a filler "like", the "..." a model
+  writes where you paused) and your own words, added as tags. "I like it" and
+  "looks like rain" stay. Keep or drop punctuation, add a space or press Enter
+  after, a notification per dictation, and the sounds (Minimal, Zen, Bell, Chime
+  or Click, with a volume).
+- **Models**: models on this computer (download, delete, repair) and cloud models
+  with their keys and your own servers.
+- **Shortcuts**: see below.
 - **Bubble**: the small floating button that shows what is happening. Size,
-  screen, position, always on top, dim when idle.
-- **History**: what you dictated, kept on this computer only (can be turned off).
-- **App**: interface language (English, Serbian, Chinese), theme, start with
-  Windows, sounds, pause while a full-screen app is in front.
+  screen, position, always on top, fade when idle.
+- **History**: what you dictated, kept on this computer only, one line per entry
+  (click to open it). Can be turned off.
+- **App**: interface language (English, Serbian, Chinese), theme, start at login,
+  launch minimised, the launch screen, pause while a full-screen app is in front,
+  a counter of how much audio you sent and what the provider reported it cost.
+
+### Shortcuts
+
+There are four actions: **Start / Stop recording**, **Show / Hide bubble**,
+**Pause / Resume** and **Cancel what I am saying**. Each can have several
+shortcuts, added with **Add shortcut**, and any of them works.
+
+- A shortcut is a key combination with Ctrl, Alt or Shift, or a spare mouse
+  button: Mouse 4 and Mouse 5 on their own, the right and middle buttons with a
+  modifier. A bare key is refused, because it would fire every time you typed it.
+- A shortcut can be pressed more than once in a row: 2×, 3× and so on. A row of
+  presses does one thing, so Ctrl+K can start and stop while 2× Ctrl+K cancels. A
+  single press waits a moment only when a longer row is bound on the same keys.
+- The same keys at the same count cannot do two things; the field names the
+  action that already has them.
+- **Profiles** are tabs above the list. Each profile keeps its own set of
+  shortcuts and a click on a tab puts its set in use. **+** makes a new profile
+  from a copy of the one in use; it can be renamed (or double-clicked) and
+  deleted.
+- In hold-to-talk mode, holding the bubble or a mouse-button shortcut is a real
+  hold: let go and the dictation ends. Keyboard shortcuts still toggle.
 
 ### Your own server
 
-Settings → Models → Cloud → **Your own server** has three fields:
+Settings → Models → Cloud → **Your own server**. Saved servers are a list:
+**Add server** opens a new one, the pencil edits one, and a click on a server
+puts it in use.
+Each has four fields:
 
+- **Name**: what you call it. Left empty, the list shows the address's host.
 - **Address**: where the server is, for example `http://192.168.1.20:8000/v1`.
   Each phrase is sent to `<address>/audio/transcriptions`. An address without a
   path gets `/v1`, and one without `http://` or `https://` gets `http://`.
@@ -68,43 +112,64 @@ The server has to take OpenAI's request, a multipart upload with `file`, `model`
 `response_format=json`, `temperature` and, when set, `language` and `prompt`, and
 answer with JSON that has a `text` field.
 
+### Models on this computer
+
+Whisper models run on whisper.cpp, which arrives (about 8 MB) with the first
+Whisper model you download. Parakeet and Cohere Transcribe bring their own
+engine, sherpa-onnx. Models are kept in `%APPDATA%\spalevoice\models`.
+
+Whisper models and whisper.cpp that are already somewhere on your computer are
+found by themselves: at every start SpaleVoice looks through your drives in the
+background and lists what it finds. **Search now** looks again.
+
 ## Privacy
 
-- With a cloud model, each recorded phrase is sent to the provider you picked,
-  with your key, and nowhere else.
-- With your own server, each recorded phrase is sent to the address you entered,
-  and nowhere else.
-- With a local model, your voice is not sent anywhere. Once a day SpaleVoice asks
-  the publisher of each model you downloaded (Hugging Face or GitHub) whether a
-  newer copy exists, and fetches it if so.
-- Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer. They are
-  never shown to the interface and never written to the settings file.
-- Settings, history and usage live in `%APPDATA%\spalevoice`. Downloaded models
-  live in `%APPDATA%\spalevoice\models`.
-- SpaleVoice has no telemetry, no crash reporting and no account.
+SpaleVoice has no account, no telemetry, no crash reporting and no server of
+ours. What it sends, it sends only to the places below.
+
+- **A cloud model**: each recorded phrase goes to the provider you picked
+  (OpenAI or ElevenLabs), with your key, together with your custom vocabulary
+  and, when *Carry context* is on, what you said just before. With an OpenAI
+  model in use, Settings also asks OpenAI, at most once a minute, whether the key
+  still works (it reads OpenAI's list of models); no audio goes with it.
+- **Your own server**: each recorded phrase, with the same vocabulary and
+  context, goes to the address you entered and nowhere else.
+- **A local model**: your voice is not sent anywhere. Models and engines are
+  downloaded from their publishers (Hugging Face and GitHub) only when you ask.
+  Once a day SpaleVoice asks those publishers whether a newer copy of what you
+  downloaded exists, and fetches it if so.
+- The search for models already on your computer only reads your drives. Nothing
+  about them is sent.
+- Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer, each saved
+  server's key on a line of its own. They are never shown to the interface and
+  never written to the settings file.
+- Settings, history and the spend counter live in `%APPDATA%\spalevoice`.
+- A log, `boot.log` in the same folder, records what the app did, including the
+  title of each window it typed into, and any crash. It stays on your computer.
 
 ## How it works
 
 ```
-hotkey / bubble / tray ──► shell (Rust) ──► hidden engine window (React)
-                                             │  microphone + voice detection
-                                             ▼
-                           one phrase ──► WAV ──► shell
-                                             │  cloud provider or local model
-                                             ▼
-                           text ──► shell ──► typed into the focused window
+shortcut / bubble / tray ──► shell (Rust) ──► hidden engine window (React)
+                                               │  microphone + voice detection
+                                               ▼
+                             one phrase ──► WAV ──► shell
+                                               │  cloud provider, your server or local model
+                                               ▼
+                             text ──► shell ──► typed into the focused window
 ```
 
-- `src-tauri/` is the Tauri 2 shell in Rust: windows, tray, hotkeys, typing into
-  other programs, transcription, local models, settings. `src-tauri/README.md`
-  explains the parts WebView2 does not do on its own (microphone, a window that
-  never takes focus, dragging frameless windows) and the installer.
+- `src-tauri/` is the Tauri 2 shell in Rust: windows, tray, shortcuts and mouse
+  buttons, typing into other programs, transcription, local models, settings.
+  `src-tauri/README.md` explains the parts WebView2 does not do on its own
+  (microphone, a window that never takes focus, dragging frameless windows) and
+  the installer.
 - `src/renderer/` is the interface in React: the engine (microphone, voice
   detection, noise suppression), the bubble, Settings, the first-run setup, the
-  launch splash and the transcript window. Each window is the same bundle with a
-  different `?role=`.
+  launch splash and the popup. Each window is the same bundle with a different
+  `?role=`.
 - `src/shared/` holds the types both sides agree on, the interface words in three
-  languages, the model list and the hotkey rules.
+  languages, the model list and the shortcut rules.
 - `src/native/bridge-init.js` is the small script that gives every window
   `window.spaleVoice`, which forwards each call to the shell.
 
@@ -137,18 +202,21 @@ the process environment.
 | `OPENAI_API_KEY` | OpenAI key |
 | `OPENAI_BASE_URL` | Where the OpenAI models' requests go (default `https://api.openai.com/v1`) |
 | `ELEVENLABS_API_KEY` | ElevenLabs key, for Scribe |
-| `SPALEVOICE_SERVER_KEY` | Key for your own server, if it asks for one |
+| `SPALEVOICE_SERVER_KEY` | Key for the server in use, if it asks for one |
+| `SPALEVOICE_SERVER_KEY_<ID>` | Key of each saved server, by its id; Settings writes these |
 
-The address and model name of your own server are not keys. They are settings,
-kept in `%APPDATA%\spalevoice\config.json` as `serverUrl` and `serverModel`.
+The servers themselves are not keys. They are settings, kept in
+`%APPDATA%\spalevoice\config.json` as `servers` (each with `id`, `name`, `url`
+and `model`) and `serverId`, the one in use.
 
 A `.env` changed while the app runs is picked up without a restart.
 
 ## Tests
 
 ```sh
+npm run build:renderer           # once: the shell's tests need src-tauri/dist
 npm run typecheck
-npm test                         # the engine, voice detection, sounds, models, hotkeys
+npm test                         # the engine, voice detection, sounds, models, shortcuts
 cd src-tauri && cargo test       # the shell
 ```
 
@@ -163,6 +231,8 @@ Other scripts:
 - `npm run bench:stt` compares models on a folder of recordings.
 - `node scripts/preview.mjs settings` draws a window with made-up data and saves a
   picture of it, for working on the interface without starting the app.
+- `cargo test --locked pill_gallery -- --ignored` (in `src-tauri`) draws every
+  state of the bubble into `target/pill-gallery.bmp`.
 
 ## Licence
 

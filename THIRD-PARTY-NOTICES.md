@@ -118,5 +118,4 @@ software without specific prior written permission.
 The full text is at <https://www.apache.org/licenses/LICENSE-2.0>. In summary, it
 grants use, reproduction and distribution, requires that a copy of the licence
 accompany the distribution, that modified files be marked as changed, and that
-any NOTICE file be preserved. `@nut-tree-fork/nut-js` and TypeScript are used
-unmodified.
+any NOTICE file be preserved. TypeScript is used unmodified.
