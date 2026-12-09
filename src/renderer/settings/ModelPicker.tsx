@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Activity, AlertTriangle, Check, Cpu, Download, Eye, EyeOff, HardDrive, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { Disclosure, Row, Segmented, useSearchQuery } from './controls';
-import type { DictationLang, LocalModelInfo, PublicConfig, SavedServer, ScanStatus, SystemCheck, UserSettings } from '../../shared/types';
+import type { DictationLang, LocalModelInfo, PublicConfig, SavedServer, ScanStatus, ServerCheck, ServerModel, SystemCheck, UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, newServerId, providerFor, serverBase, serverLabel, SERVER_DEFAULT_MODEL, SERVER_MODEL } from '../../shared/models';
 import { codesOf, langName, supportFor } from '../../shared/languages';
@@ -53,6 +53,10 @@ const langsLabel = (lang: UiLang, model: string, serverModel = '') => {
     ? t(lang, 'models.langs.many', { n: codes.length })
     : t(lang, 'models.langs.one', { language: langName(lang, codes[0], true) });
 };
+
+/** A model name as a server compares it: no publisher, no case, `_` as `-`
+ *  (`modelKey` in transcribe.rs, which the check uses). */
+const modelKey = (name: string) => (name || '').trim().split('/').pop()!.trim().toLowerCase().replace(/_/g, '-');
 
 const fmtSize = (bytes: number) => {
   const gb = bytes / 1024 ** 3;
@@ -148,6 +152,11 @@ export const ModelPicker: React.FC<{
   const [editing, setEditing] = useState<string | null>(null);
   /** Which saved servers have a key. Ids only: the keys stay in the host. */
   const [keyIds, setKeyIds] = useState<string[]>([]);
+  /** The last check of a server: which one, its address and model name as
+   *  they were when it was checked (an edit makes the answer stale), and what
+   *  it found, which is null while the check is still running. */
+  const [check, setCheck] = useState<{ id: string; of: string; result: ServerCheck | null } | null>(null);
+  const checkSeq = useRef(0);
   const [advanced, setAdvanced] = useState(false);
   /** Downloads the person stopped themselves, by id. */
   const cancelled = useRef(new Set<string>());
@@ -264,6 +273,39 @@ export const ModelPicker: React.FC<{
   }, [serverIdsKey]);
   useEffect(() => { void loadKeyIds(); }, [loadKeyIds, cfg?.hasServerKey]);
 
+  // A server answers whatever model name it is sent, and some answer a name
+  // they do not know with another model, so dictation working proves only that
+  // something answered. The check asks the server which model it was. It runs
+  // when asked, and by itself when a server is saved or put in use, which is
+  // when a misspelt name or a missing model would otherwise go unnoticed.
+  const activeEntry = servers.find((x) => x.id === activeId);
+  const activeOf = activeEntry ? `${activeEntry.url}|${activeEntry.model}` : `${serverUrl}|${serverModel}`;
+  const runCheck = useCallback(async (id: string, of: string) => {
+    const n = ++checkSeq.current;
+    setCheck({ id, of, result: null });
+    let result: ServerCheck;
+    try { result = await window.spaleVoice.checkServer(id); }
+    catch { result = { verdict: 'failed', asked: '', ms: 0, error: t(lang, 'models.server.check.broken') }; }
+    // A check started later owns the line; this one's answer is about a
+    // server that is no longer the question.
+    if (n === checkSeq.current) setCheck({ id, of, result });
+  }, [lang]);
+
+  // What the server in use lists, so its model is chosen from a list rather
+  // than typed: a server that keeps none (most only answer transcriptions)
+  // leaves the typed name as the only way.
+  const [srvModels, setSrvModels] = useState<{ key: string; models: ServerModel[] | null } | null>(null);
+  const srvModelsKey = activeEntry ? `${activeEntry.id}|${activeEntry.url}` : '';
+  const loadSrvModels = useCallback(async () => {
+    if (!srvModelsKey) return;
+    try {
+      const r = await window.spaleVoice.serverModels(srvModelsKey.split('|')[0]);
+      setSrvModels({ key: srvModelsKey, models: r?.models ?? null });
+    } catch { setSrvModels({ key: srvModelsKey, models: null }); }
+  }, [srvModelsKey]);
+  useEffect(() => { void loadSrvModels(); }, [loadSrvModels]);
+  const listed = srvModels?.key === srvModelsKey ? srvModels.models : null;
+
   const resetServerDrafts = () => {
     setAddressDraft(null);
     setNameDraft(null);
@@ -296,8 +338,9 @@ export const ModelPicker: React.FC<{
       await refreshConfig();
       await loadKeyIds();
       flash('ok', t(lang, 'settings.toast.saved.server'));
+      if (makeActive) void runCheck(id, `${base}|${entry.model}`);
     } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
-  }, [address, serverName, label, keyDraft, target, servers, activeId, serverId, onServer, refreshConfig, loadKeyIds, flash, lang]);
+  }, [address, serverName, label, keyDraft, target, servers, activeId, serverId, onServer, refreshConfig, loadKeyIds, flash, lang, runCheck]);
 
   const useServer = useCallback(async (x: SavedServer) => {
     try {
@@ -307,8 +350,22 @@ export const ModelPicker: React.FC<{
       setEditing(null);
       await refreshConfig();
       flash('ok', t(lang, 'settings.toast.server.using', { name: serverLabel(x) }));
+      void runCheck(x.id, `${x.url}|${x.model}`);
     } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
-  }, [activeId, onServer, refreshConfig, flash, lang]);
+  }, [activeId, onServer, refreshConfig, flash, lang, runCheck]);
+
+  /** The server in use is asked for another of its models from the next
+   *  sentence on, and asked once which model that really is. */
+  const chooseServerModel = useCallback(async (x: SavedServer, model: string, shownAs: string) => {
+    const list = servers.map((y) => (y.id === x.id ? { ...y, model } : y));
+    try {
+      if (!(await onServer({ servers: list, serverId: x.id, serverUrl: x.url, serverModel: model }))) return;
+      await refreshConfig();
+      flash('ok', t(lang, 'settings.toast.server.model', { name: serverLabel(x), model: shownAs }));
+      void runCheck(x.id, `${x.url}|${model}`);
+      void loadSrvModels();
+    } catch { flash('err', t(lang, 'settings.toast.failed.save')); }
+  }, [servers, onServer, refreshConfig, flash, lang, runCheck, loadSrvModels]);
 
   const forgetServer = useCallback(async (x: SavedServer) => {
     const list = servers.filter((y) => y.id !== x.id);
@@ -657,10 +714,16 @@ export const ModelPicker: React.FC<{
             placeholder={SERVER_DEFAULT_MODEL}
             spellCheck={false}
             autoComplete="off"
+            list={targetId === activeId && listed?.length ? 'sv-server-models' : undefined}
             value={serverName}
             onChange={(e) => setNameDraft(e.target.value)}
             onKeyDown={onEnter}
           />
+          {targetId === activeId && !!listed?.length && (
+            <datalist id="sv-server-models">
+              {listed.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </datalist>
+          )}
           <label className="sv-mp-field-label" htmlFor="sv-server-key">{t(lang, 'models.server.key')}</label>
           <div className="sv-keyinput">
             <input
@@ -690,6 +753,81 @@ export const ModelPicker: React.FC<{
       </div>
     );
 
+    // The check's line belongs to the server in use as it is now: a check of
+    // another server, or of this one before its model name was changed, says
+    // nothing about what the next sentence goes to.
+    const checking = !!check && check.id === activeId && check.of === activeOf;
+    const found = checking ? check!.result : null;
+    const checkBusy = checking && !found;
+    const checkGood = found?.verdict === 'match' || found?.verdict === 'listed';
+    const checkWarn = !!found && !checkGood && found.verdict !== 'silent';
+    const checkLine = (r: ServerCheck) => {
+      const secs = (r.ms / 1000).toLocaleString(lang === 'sr' ? 'sr-Latn' : lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const asked = r.asked || SERVER_DEFAULT_MODEL;
+      const more = (r.listed?.length ?? 0) > 6 ? ', …' : '';
+      switch (r.verdict) {
+        case 'match': return t(lang, 'models.server.check.match', { model: r.answered ?? asked, secs });
+        case 'other': return t(lang, 'models.server.check.other', { asked, answered: r.answered ?? '?' });
+        case 'listed': return t(lang, 'models.server.check.listed', { model: asked, secs });
+        case 'unlisted': return t(lang, 'models.server.check.unlisted', { model: asked, secs, list: (r.listed ?? []).slice(0, 6).join(', ') + more });
+        case 'silent': return t(lang, 'models.server.check.silent', { model: asked, secs });
+        default: return r.error || t(lang, 'models.server.check.broken');
+      }
+    };
+    const checkRow = checking && (
+      <div className={`sv-mp-done sv-mp-check${checkWarn ? ' fault' : ''}`} role="status" aria-live="polite">
+        {checkBusy ? <span className="sv-proc" aria-hidden="true" />
+          : checkWarn ? <AlertTriangle size={14} />
+          : <Check size={14} className={checkGood ? 'sv-mp-ok' : undefined} />}
+        <span className="sv-mp-done-text">
+          {found ? checkLine(found) : t(lang, 'models.server.checking', { name: activeServer ? serverLabel(activeServer) : serverLabel({ name: '', url: serverUrl }) })}
+        </span>
+      </div>
+    );
+    // The models the server in use lists, as the same ruled list the servers
+    // are in. "default" is the server's own switch, shown with what it is
+    // set to now when the server says.
+    const current = activeServer?.model || SERVER_DEFAULT_MODEL;
+    const serversDefault = listed?.find((m) => m.default);
+    const modelList = activeServer && listed && listed.length > 0 && editing === null && (
+      <div className="sv-mp-srvmodels">
+        <div className="sv-mp-srv-head">{t(lang, 'models.server.models', { name: serverLabel(activeServer) })}</div>
+        <div className="sv-mp-srvlist" role="radiogroup" aria-label={t(lang, 'models.server.models', { name: serverLabel(activeServer) })}>
+          {listed.map((m) => {
+            const on = modelKey(m.id) === modelKey(current);
+            const choice = modelKey(m.id) === 'default';
+            const name = choice ? t(lang, 'models.server.models.choice') : (m.label || m.id);
+            const addr = choice && serversDefault
+              ? t(lang, 'models.server.models.now', { model: serversDefault.label || serversDefault.id })
+              : m.id;
+            return (
+              <div key={m.id} className={`sv-mp-srv${on ? ' on' : ''}`}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  className="sv-mp-srv-main"
+                  onClick={() => { if (!on) void chooseServerModel(activeServer, m.id, name); }}
+                >
+                  <span className={`sv-mp-srv-dot${on ? ' on' : ''}`} aria-hidden="true" />
+                  <span className="sv-mp-srv-text">
+                    <span className="sv-mp-srv-name">{name}</span>
+                    <span className="sv-mp-srv-addr">{addr}</span>
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+
+    const checkButton = (
+      <button className="sv-btn" onClick={() => void runCheck(activeId, activeOf)} disabled={checkBusy}>
+        <Activity size={13} /> {t(lang, 'models.server.check')}
+      </button>
+    );
+
     const panel = !has
       ? steps(
         { title: t(lang, 'models.server.step'), note: t(lang, 'models.server.step.note'), below: fields },
@@ -703,11 +841,14 @@ export const ModelPicker: React.FC<{
               {fault ? `${said}.` : t(lang, 'models.ready.cloud', { status: said })}
             </span>
           </div>
+          {checkRow}
           {saved}
+          {modelList}
           {/* The fields open only for the pencil or for a new server. */}
           {servers.length > 0 && editing === null ? (
             <div className="sv-btnrow sv-mp-srv-add">
               <button className="sv-btn" onClick={() => { resetServerDrafts(); setEditing('new'); }}><Plus size={13} /> {t(lang, 'models.server.add')}</button>
+              {checkButton}
             </div>
           ) : fields}
         </div>

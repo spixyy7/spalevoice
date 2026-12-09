@@ -911,6 +911,11 @@ ol.sv-mp-steps {
 .sv-mp-done > svg { flex: none; }
 .sv-mp-done-text { flex: 1 1 180px; min-width: 0; }
 .sv-mp-done.fault { color: var(--sv-over-ink); }
+/* The server check's answer sits under the status it adds to. Model names are
+   long and unbroken, so they may wrap anywhere rather than push the panel. */
+.sv-mp-panel > .sv-mp-check { margin-top: 6px; }
+.sv-mp-check .sv-mp-done-text { overflow-wrap: anywhere; }
+.sv-mp-check > .sv-proc { flex: none; margin: 0 1px; }
 .sv-mp-panel > .sv-mp-key { margin-top: 10px; }
 
 /* Your own server: three fields that are saved together, each named at its
@@ -978,6 +983,10 @@ ol.sv-mp-steps {
 }
 .sv-mp-srv.sel:not(.on) .sv-mp-srv-name { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--sv-ink-faint); }
 .sv-mp-srv-add { margin-top: 10px; }
+/* The models the server in use lists: the servers' own ruled list, under a
+   head that names the server. */
+.sv-mp-panel > .sv-mp-srvmodels { margin-top: 14px; }
+.sv-mp-srvmodels > .sv-mp-srvlist { margin-top: 6px; }
 .sv-mp-srv-head { font-size: 12.5px; font-weight: 500; color: var(--sv-ink); }
 
 .sv-mp > .sv-disc { border-top: 1px solid var(--sv-rule-soft); }

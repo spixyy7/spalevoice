@@ -1045,8 +1045,9 @@ pub fn refresh_api_status(app: tauri::AppHandle) {
     static CHECKS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     let selected = model_from_settings(settings_json().as_ref());
     // Only OpenAI has a free, read-only way to ask about a key. The person's
-    // own server is never probed: nothing is known about it but the one
-    // request it was set up to answer.
+    // own server is never probed in the background: besides dictation, the
+    // only thing it is ever sent is the check the person asks for
+    // (`check_server`).
     if selected.starts_with("local-")
         || eleven_model_id(&selected).is_some()
         || crate::config::is_server_model(&selected)
@@ -1271,6 +1272,331 @@ fn server_worth_retrying(e: &ureq::Error) -> bool {
     }
 }
 
+// ─── Checking the person's own server ────────────────────────────────────────
+//
+// A server of one's own is sent a model name and is free to do anything with
+// it. Some answer a name they do not know with the model they started with, so
+// a misspelt name, or the name of a model the server never had, still comes
+// back as a transcript. Dictation cannot see that: its short `json` reply is
+// the text and nothing else.
+//
+// The check asks what dictation never does. It sends one second of silence
+// asking for the long reply (`verbose_json`), in which servers of this kind
+// name the model that ran, and when the reply does not name one it reads the
+// server's list of models, if the server keeps one. It runs only when the
+// person asks for it (the Check button, saving a server, putting one in use).
+// What it finds is shown, not recorded: "Last dictation succeeded" stays a
+// statement about dictation.
+
+/// What a check found. Serialises to `ServerCheck` in `src/shared/types.ts`.
+/// It holds no key, no `user:password@` and no transcript.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerCheck {
+    pub verdict: CheckVerdict,
+    /// The model name the server was sent.
+    pub asked: String,
+    /// The model the server says ran, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered: Option<String>,
+    /// The server's own list of models, when it keeps one at `/models` and
+    /// the reply did not already name the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed: Option<Vec<String>>,
+    /// How long the test clip took, there and back.
+    pub ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckVerdict {
+    /// The model that ran is the one asked for.
+    Match,
+    /// Another model ran: the server has none by the name it was sent, or
+    /// knows that one by another name.
+    Other,
+    /// The reply did not name the model, and the name is on the server's list.
+    Listed,
+    /// The reply did not name the model, and the name is not on the list.
+    Unlisted,
+    /// The server answered and said nothing about its models.
+    Silent,
+    /// No transcript: the server refused, or did not answer.
+    Failed,
+}
+
+impl ServerCheck {
+    fn failed(asked: &str, ms: u64, error: impl Into<String>) -> Self {
+        ServerCheck {
+            verdict: CheckVerdict::Failed,
+            asked: asked.to_string(),
+            answered: None,
+            listed: None,
+            ms,
+            error: Some(error.into()),
+        }
+    }
+}
+
+/// A model name as it is compared: the part after any `org/`, without case,
+/// `_` read as `-`. "nvidia/parakeet-tdt-0.6b-v2" and "Parakeet_TDT-0.6b-v2"
+/// are one model; "whisper-large-v3" and "whisper-large-v3-turbo" are two,
+/// and so are "parakeet" and "parakeet-tdt-0.6b-v2": a name that only starts
+/// the same way is a guess, and the check is there to stop guessing.
+fn model_key(name: &str) -> String {
+    let n = name.trim();
+    n.rsplit('/').next().unwrap_or(n).trim().to_lowercase().replace('_', "-")
+}
+
+fn same_model(a: &str, b: &str) -> bool {
+    let (a, b) = (model_key(a), model_key(b));
+    !a.is_empty() && a == b
+}
+
+/// A name that asks the server to use whichever model it is set to, rather
+/// than naming one: a server with its own switch is sent `default`, and then
+/// any model that answers is the one that was asked for.
+fn servers_choice(name: &str) -> bool {
+    matches!(model_key(name).as_str(), "default" | "auto")
+}
+
+fn check_verdict(asked: &str, answered: Option<&str>, listed: Option<&[String]>) -> CheckVerdict {
+    match (answered, listed) {
+        (Some(a), _) if same_model(asked, a) || servers_choice(asked) => CheckVerdict::Match,
+        (Some(_), _) => CheckVerdict::Other,
+        (None, Some(list)) if list.iter().any(|m| same_model(asked, m)) => CheckVerdict::Listed,
+        (None, Some(_)) => CheckVerdict::Unlisted,
+        (None, None) => CheckVerdict::Silent,
+    }
+}
+
+/// `ms` of silence in the recorder's own format: 16 kHz, 16-bit, mono. Silence,
+/// because what is being asked is which model answers, not what it hears; a
+/// server may give back an empty transcript or a stock phrase, and either is
+/// an answer.
+fn silent_wav(ms: u32) -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let data_len = RATE * ms / 1000 * 2;
+    let mut w = Vec::with_capacity(44 + data_len as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data_len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes()); // the size of this chunk
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // one channel
+    w.extend_from_slice(&RATE.to_le_bytes());
+    w.extend_from_slice(&(RATE * 2).to_le_bytes()); // bytes a second
+    w.extend_from_slice(&2u16.to_le_bytes()); // bytes a frame
+    w.extend_from_slice(&16u16.to_le_bytes()); // bits a sample
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data_len.to_le_bytes());
+    w.resize(44 + data_len as usize, 0);
+    w
+}
+
+/// Whether a 2xx body is a transcript at all: JSON with a `text` string.
+fn is_transcript(body: Option<&str>) -> bool {
+    body.and_then(|b| serde_json::from_str::<Value>(b).ok())
+        .is_some_and(|v| v.get("text").and_then(Value::as_str).is_some())
+}
+
+/// The model a transcription reply names, when it names one.
+fn reply_model(body: Option<&str>) -> Option<String> {
+    let v: Value = serde_json::from_str(body?).ok()?;
+    let m = v.get("model")?.as_str()?.trim();
+    (!m.is_empty()).then(|| m.to_string())
+}
+
+/// One model a server lists. `label` and `default` are not OpenAI's: a server
+/// that sends them (chen-stt does) gets its own names shown and its default
+/// marked; any other server is shown its ids.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ServerModel {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+/// The models in an OpenAI-shaped `GET /models` reply, `{ data: [{ id }] }`.
+/// Anything else, an empty list included, is a server that keeps no list.
+fn model_entries(body: Option<&str>) -> Option<Vec<ServerModel>> {
+    let v: Value = serde_json::from_str(body?).ok()?;
+    let models: Vec<ServerModel> = v
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?.trim();
+            (!id.is_empty()).then(|| ServerModel {
+                id: id.to_string(),
+                label: m.get("label").and_then(Value::as_str).map(str::trim)
+                    .filter(|l| !l.is_empty()).map(str::to_string),
+                default: m.get("default").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect();
+    (!models.is_empty()).then_some(models)
+}
+
+fn listed_models(body: Option<&str>) -> Option<Vec<String>> {
+    model_entries(body).map(|m| m.into_iter().map(|x| x.id).collect())
+}
+
+/// The saved server `id` names, with its own key; the server in use, with
+/// the key in use, when `id` is empty or is that server's. `None` when there
+/// is no such server or it has no address.
+///
+/// `slot_key` reads a saved server's own key by id. It is passed in so the
+/// choice can be tested without a `.env`.
+fn server_to_check(
+    settings: Option<&Value>,
+    id: &str,
+    active_key: Option<String>,
+    slot_key: impl Fn(&str) -> Option<String>,
+) -> Option<(OwnServer, Option<String>)> {
+    let text = |v: Option<&Value>, key: &str| {
+        v.and_then(|s| s.get(key)).and_then(Value::as_str).unwrap_or("").trim().to_string()
+    };
+    let active = text(settings, "serverId");
+    if id.is_empty() || id == active {
+        return own_server(settings).map(|s| (s, active_key));
+    }
+    let entry = settings
+        .and_then(|s| s.get("servers"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|x| x.get("id").and_then(Value::as_str) == Some(id))?;
+    let base = crate::config::server_base(&text(Some(entry), "url"));
+    if base.is_empty() {
+        return None;
+    }
+    let model = text(Some(entry), "model");
+    let model = if model.is_empty() { SERVER_DEFAULT_MODEL.to_string() } else { model };
+    Some((OwnServer { base, model }, slot_key(id)))
+}
+
+/// A saved server's own key, as `config.rs` keeps it next to the key in use.
+fn server_slot_key(id: &str) -> Option<String> {
+    crate::config::valid_server_id(id)
+        .then(|| env_value(&format!("SPALEVOICE_SERVER_KEY_{}", id.to_ascii_uppercase())))
+        .flatten()
+}
+
+/// The server's list of models, when it keeps one. Its own short timeouts: a
+/// server that has no list should not hold the answer up.
+fn fetch_models(base: &str, key: Option<&str>) -> Option<Vec<ServerModel>> {
+    let mut request = agent().get(format!("{base}/models"));
+    if let Some(auth) = bearer(key) {
+        request = request.header("Authorization", auth.as_str());
+    }
+    let request = request
+        .config()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build();
+    let reply = reply_of(request.call().ok()?);
+    if !(200..300).contains(&reply.status) {
+        return None;
+    }
+    model_entries(reply.body.as_deref())
+}
+
+/// What a saved server (the one in use when `id` is empty) lists at
+/// `/models`, for the settings page to choose from: `{ models: [...] }`, or
+/// `{ models: null }` for a server that keeps no list or did not answer. A
+/// read, nothing more: no audio goes out.
+pub fn server_models(id: &str) -> Value {
+    let settings = settings_json();
+    let models = server_to_check(settings.as_ref(), id, server_key(), server_slot_key)
+        .and_then(|(server, key)| fetch_models(&server.base, key.as_deref().filter(|k| !k.trim().is_empty())));
+    serde_json::json!({ "models": models })
+}
+
+/// Check the saved server `id` (the one in use when `id` is empty): does it
+/// answer, and which model does it answer with.
+pub fn check_server(id: &str) -> ServerCheck {
+    let settings = settings_json();
+    let Some((server, key)) = server_to_check(settings.as_ref(), id, server_key(), server_slot_key)
+    else {
+        return ServerCheck::failed(
+            "",
+            0,
+            "Your server has no address yet — enter it in Settings → Models.",
+        );
+    };
+    let key = key.filter(|k| !k.trim().is_empty());
+    let shown = crate::config::without_userinfo(&server.base);
+    let host = crate::config::server_host(&server.base);
+    let userinfo = crate::config::userinfo(&server.base);
+    let password = userinfo.split_once(':').map_or("", |(_, p)| p);
+    let secrets = [key.as_deref().unwrap_or(""), userinfo, password];
+
+    let url = format!("{}/audio/transcriptions", server.base);
+    let wav = silent_wav(1000);
+    let connect = Some(Duration::from_millis(SERVER_CONNECT_TIMEOUT_MS));
+    let fields = |format: &str| {
+        let mut f = openai_fields(&server.model, None, None);
+        for (name, value) in f.iter_mut() {
+            if *name == "response_format" {
+                *value = format.to_string();
+            }
+        }
+        f
+    };
+    let started = std::time::Instant::now();
+    let mut sent = post_form(&url, key.as_deref(), &fields("verbose_json"), &wav, connect);
+    // A server that only knows the short reply refuses the long one. Asked
+    // again for the short one it can still show that it answers, even if it
+    // cannot say with what.
+    if matches!(&sent, Ok(r) if matches!(r.status, 400 | 415 | 422)) {
+        sent = post_form(&url, key.as_deref(), &fields("json"), &wav, connect);
+    }
+    let ms = started.elapsed().as_millis() as u64;
+
+    let outcome = match sent {
+        Err(e) => ServerCheck::failed(&server.model, ms, server_unreachable_message(&e, &host, &secrets)),
+        Ok(r) if !(200..300).contains(&r.status) => {
+            ServerCheck::failed(&server.model, ms, server_error_message(&r, &secrets))
+        }
+        Ok(r) if !is_transcript(r.body.as_deref()) => ServerCheck::failed(
+            &server.model,
+            ms,
+            "Your server answered, but not with a transcript.",
+        ),
+        Ok(r) => {
+            let answered = reply_model(r.body.as_deref());
+            let listed = if answered.is_none() {
+                fetch_models(&server.base, key.as_deref()).map(|m| m.into_iter().map(|x| x.id).collect::<Vec<_>>())
+            } else {
+                None
+            };
+            ServerCheck {
+                verdict: check_verdict(&server.model, answered.as_deref(), listed.as_deref()),
+                asked: server.model.clone(),
+                answered,
+                listed,
+                ms,
+                error: None,
+            }
+        }
+    };
+    // The address without its credentials, the names and the verdict. Never
+    // the key, and never what the server said in a refusal.
+    crate::logline(&format!(
+        "[server-check] base={shown} model={}{}: {:?}{} in {} ms",
+        server.model,
+        if key.is_some() { " +key" } else { "" },
+        outcome.verdict,
+        outcome.answered.as_deref().map(|a| format!(" ({a})")).unwrap_or_default(),
+        outcome.ms
+    ));
+    outcome
+}
+
 /// Send, try again where trying again can help, and write down what came back.
 ///
 /// `refused` words a reply that is not a success; `unreachable` words the
@@ -1435,8 +1761,20 @@ fn post_openai(
     prompt: Option<&str>,
     connect_timeout: Option<Duration>,
 ) -> Result<Reply, ureq::Error> {
+    post_form(url, key, &openai_fields(model, hint, prompt), wav, connect_timeout)
+}
+
+/// [`post_openai`] with the fields already written, so the server check can
+/// ask for a different reply format through the very same upload.
+fn post_form(
+    url: &str,
+    key: Option<&str>,
+    fields: &[(&'static str, String)],
+    wav: &[u8],
+    connect_timeout: Option<Duration>,
+) -> Result<Reply, ureq::Error> {
     let boundary = boundary();
-    let body = multipart_body(&openai_fields(model, hint, prompt), wav, &boundary);
+    let body = multipart_body(fields, wav, &boundary);
     let ct = format!("multipart/form-data; boundary={boundary}");
     let mut request = agent().post(url).content_type(ct.as_str());
     if let Some(auth) = bearer(key) {
@@ -2686,6 +3024,145 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&failed).expect("serialises"),
             serde_json::json!({ "text": "", "error": "empty audio" })
+        );
+    }
+
+    // ── checking the person's own server ────────────────────────────────────
+
+    #[test]
+    fn a_model_is_the_same_model_whoever_publishes_it_and_however_it_is_cased() {
+        assert!(same_model("parakeet-tdt-0.6b-v2", "nvidia/parakeet-tdt-0.6b-v2"));
+        assert!(same_model("Parakeet_TDT-0.6b-v2", "parakeet-tdt-0.6b-v2"));
+        assert!(same_model(" whisper-large-v3-turbo ", "WHISPER-LARGE-V3-TURBO"));
+        // Starting the same way is not being the same model.
+        assert!(!same_model("whisper-large-v3", "whisper-large-v3-turbo"));
+        assert!(!same_model("parakeet", "parakeet-tdt-0.6b-v2"));
+        assert!(!same_model("whisper-large-v3-trubo", "whisper-large-v3-turbo"));
+        // Nothing is not a model, not even the same nothing.
+        assert!(!same_model("", ""));
+        assert!(!same_model("org/", "other/"));
+    }
+
+    #[test]
+    fn the_verdict_trusts_what_ran_first_then_the_list_then_says_it_cannot_tell() {
+        let list = vec!["Systran/faster-whisper-large-v3".to_string(), "parakeet-tdt-0.6b-v2".to_string()];
+        assert_eq!(check_verdict("whisper-large-v3-turbo", Some("whisper-large-v3-turbo"), None), CheckVerdict::Match);
+        // A typo, answered by the model the server starts with.
+        assert_eq!(check_verdict("whisper-large-v3-trubo", Some("whisper-large-v3-turbo"), None), CheckVerdict::Other);
+        // What ran outranks the list: the list says what the server has, not
+        // what it used.
+        assert_eq!(check_verdict("parakeet-tdt-0.6b-v2", Some("whisper-large-v3-turbo"), Some(&list)), CheckVerdict::Other);
+        assert_eq!(check_verdict("faster-whisper-large-v3", None, Some(&list)), CheckVerdict::Listed);
+        assert_eq!(check_verdict("whisper-1", None, Some(&list)), CheckVerdict::Unlisted);
+        assert_eq!(check_verdict("whisper-1", None, None), CheckVerdict::Silent);
+        // `default` leaves the choice to the server, so whatever it chose is
+        // what was asked for; with no name in the reply there is still
+        // nothing to confirm.
+        assert_eq!(check_verdict("default", Some("whisper-large-v3-sr-cmb"), None), CheckVerdict::Match);
+        assert_eq!(check_verdict("Auto", Some("parakeet-tdt-0.6b-v2"), None), CheckVerdict::Match);
+        assert_eq!(check_verdict("default", None, None), CheckVerdict::Silent);
+    }
+
+    #[test]
+    fn the_test_clip_is_one_second_in_the_recorders_format() {
+        let wav = silent_wav(1000);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize, wav.len() - 8);
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(wav_seconds(&wav), 1.0);
+        assert!(wav[44..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn the_model_is_read_from_the_long_reply_and_the_list_from_models() {
+        let long = r#"{"text":"","language":"en","duration":1.0,"model":"whisper-large-v3-turbo","segments":[]}"#;
+        assert_eq!(reply_model(Some(long)).as_deref(), Some("whisper-large-v3-turbo"));
+        assert!(is_transcript(Some(long)));
+        // The short reply carries only the text, which is why dictation cannot see the model.
+        assert_eq!(reply_model(Some(r#"{"text":""}"#)), None);
+        assert_eq!(reply_model(Some(r#"{"text":"x","model":"  "}"#)), None);
+        assert_eq!(reply_model(Some("not json")), None);
+        assert!(!is_transcript(Some(r#"{"detail":"Not Found"}"#)));
+        assert!(!is_transcript(None));
+
+        let models = r#"{"object":"list","data":[{"id":"Systran/faster-whisper-large-v3"},{"id":" "},{"object":"model"}]}"#;
+        assert_eq!(listed_models(Some(models)), Some(vec!["Systran/faster-whisper-large-v3".to_string()]));
+        assert_eq!(listed_models(Some(r#"{"data":[]}"#)), None);
+        // chen-stt's extras: its own names for the models, and which is its default.
+        let chen = r#"{"object":"list","data":[
+            {"id":"parakeet-tdt-0.6b-v2","object":"model","label":"Parakeet TDT 0.6B v2","default":false},
+            {"id":"whisper-large-v3-turbo","object":"model","label":"Whisper large-v3 turbo","default":true},
+            {"id":"default","object":"model","label":" "}]}"#;
+        assert_eq!(model_entries(Some(chen)), Some(vec![
+            ServerModel { id: "parakeet-tdt-0.6b-v2".into(), label: Some("Parakeet TDT 0.6B v2".into()), default: false },
+            ServerModel { id: "whisper-large-v3-turbo".into(), label: Some("Whisper large-v3 turbo".into()), default: true },
+            ServerModel { id: "default".into(), label: None, default: false },
+        ]));
+        assert_eq!(
+            serde_json::to_value(&model_entries(Some(chen)).unwrap()[1]).unwrap(),
+            serde_json::json!({ "id": "whisper-large-v3-turbo", "label": "Whisper large-v3 turbo", "default": true })
+        );
+        assert_eq!(
+            serde_json::to_value(&model_entries(Some(chen)).unwrap()[2]).unwrap(),
+            serde_json::json!({ "id": "default" })
+        );
+        assert_eq!(listed_models(Some(r#"{"detail":"Not Found"}"#)), None);
+        assert_eq!(listed_models(None), None);
+    }
+
+    #[test]
+    fn the_server_in_use_is_checked_with_the_key_in_use_and_a_saved_one_with_its_own() {
+        let settings = serde_json::json!({
+            "serverId": "s1",
+            "serverUrl": "http://192.168.188.2:8178/v1",
+            "serverModel": "parakeet-tdt-0.6b-v2",
+            "servers": [
+                { "id": "s1", "name": "Chen", "url": "http://192.168.188.2:8178/v1", "model": "parakeet-tdt-0.6b-v2" },
+                { "id": "ab12", "name": "Lab", "url": "10.0.0.2:8000", "model": "" },
+                { "id": "zz9", "name": "Empty", "url": "  ", "model": "m" }
+            ]
+        });
+        let slot = |id: &str| Some(format!("slot-{id}"));
+        let active = || Some("in-use".to_string());
+
+        for id in ["", "s1"] {
+            let (server, key) = server_to_check(Some(&settings), id, active(), slot).expect("the server in use");
+            assert_eq!(server.base, "http://192.168.188.2:8178/v1");
+            assert_eq!(server.model, "parakeet-tdt-0.6b-v2");
+            assert_eq!(key.as_deref(), Some("in-use"));
+        }
+        let (server, key) = server_to_check(Some(&settings), "ab12", active(), slot).expect("a saved server");
+        assert_eq!(server.base, "http://10.0.0.2:8000/v1");
+        assert_eq!(server.model, "whisper-1", "no model name is the default name");
+        assert_eq!(key.as_deref(), Some("slot-ab12"));
+
+        // A server with no address, and an id nobody saved, are not checked
+        // as some other server.
+        assert!(server_to_check(Some(&settings), "zz9", active(), slot).is_none());
+        assert!(server_to_check(Some(&settings), "nope", active(), slot).is_none());
+        assert!(server_to_check(None, "", active(), slot).is_none());
+    }
+
+    #[test]
+    fn a_check_serialises_to_the_server_check_the_settings_page_reads() {
+        let ok = ServerCheck {
+            verdict: CheckVerdict::Match,
+            asked: "whisper-large-v3-turbo".into(),
+            answered: Some("whisper-large-v3-turbo".into()),
+            listed: None,
+            ms: 930,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&ok).expect("serialises"),
+            serde_json::json!({ "verdict": "match", "asked": "whisper-large-v3-turbo", "answered": "whisper-large-v3-turbo", "ms": 930 })
+        );
+        let failed = ServerCheck::failed("m", 12, "Your server at 10.0.0.2 did not answer: connection refused.");
+        assert_eq!(
+            serde_json::to_value(&failed).expect("serialises"),
+            serde_json::json!({ "verdict": "failed", "asked": "m", "ms": 12, "error": "Your server at 10.0.0.2 did not answer: connection refused." })
         );
     }
 }

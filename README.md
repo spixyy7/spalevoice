@@ -135,6 +135,20 @@ The server has to take OpenAI's request, a multipart upload with `file`, `model`
 `response_format=json`, `temperature` and, when set, `language` and `prompt`, and
 answer with JSON that has a `text` field.
 
+**Its models.** When the server lists its models at `<address>/models` (OpenAI's
+`{ data: [{ id }] }`), the panel shows them under the server, and a click puts
+one in use, so the model name is chosen rather than typed. A server that also
+sends a `label` per model gets its own names shown, and one that marks a model
+`default: true` shows it under **Server's choice**, which sends `default` and lets
+the server decide. The Model name field suggests the same names while you type.
+
+**Check** sends the server one second of silence asking for `verbose_json` and
+says which model answered, because a server may answer a model name it does not
+have with another model. The line goes amber when the model that answered is not
+the one asked for. Saving a server, or putting one or one of its models in use,
+checks it by itself. A server that does not name the model in its answer is
+compared with its list instead, and one with neither is said to have answered.
+
 ### Models on this computer
 
 Whisper models run on whisper.cpp, which arrives (about 8 MB) with the first
@@ -156,7 +170,10 @@ ours. What it sends, it sends only to the places below.
   model in use, Settings also asks OpenAI, at most once a minute, whether the key
   still works (it reads OpenAI's list of models); no audio goes with it.
 - **Your own server**: each recorded phrase, with the same vocabulary and
-  context, goes to the address you entered and nowhere else.
+  context, goes to the address you entered and nowhere else. Settings also reads
+  the list of models of the server in use when it opens, and **Check** (or saving a
+  server, or putting it or one of its models in use) sends it one second of
+  silence; nothing of yours goes with either.
 - **A local model**: your voice is not sent anywhere. Models and engines are
   downloaded from their publishers (Hugging Face and GitHub) only when you ask.
   Once a day SpaleVoice asks those publishers whether a newer copy of what you

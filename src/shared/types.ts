@@ -236,6 +236,34 @@ export interface SavedServer {
   model: string;
 }
 
+/** What checking a saved server found (`check_server` in transcribe.rs). A
+ *  server can answer a model name it does not know with another model, and
+ *  dictation's short reply never says which one ran; the check asks.
+ *  - match: the model that ran is the one asked for
+ *  - other: another model ran
+ *  - listed / unlisted: the reply did not name the model; the name is / is
+ *    not on the server's list of models
+ *  - silent: the server answered and said nothing about its models
+ *  - failed: no transcript; `error` says why */
+export interface ServerCheck {
+  verdict: 'match' | 'other' | 'listed' | 'unlisted' | 'silent' | 'failed';
+  asked: string;
+  answered?: string;
+  listed?: string[];
+  /** The test clip, there and back. */
+  ms: number;
+  error?: string;
+}
+
+/** One model a server lists at `/models`. `label` and `default` are sent by
+ *  servers that have them (chen-stt); others give only the id. */
+export interface ServerModel {
+  id: string;
+  label?: string;
+  /** The model the server uses when it is asked for `default`. */
+  default?: boolean;
+}
+
 /** A named set of shortcuts. An empty name is shown as "Default". */
 export interface HotkeyProfile {
   id: string;
@@ -460,6 +488,12 @@ export interface SpaleVoiceApi {
   forgetServerKey: (id: string) => Promise<{ ok: boolean }>;
   /** Which of these saved servers have a key. Ids only. */
   serverKeyIds: (ids: string[]) => Promise<string[]>;
+  /** Send a saved server (the one in use without an id) one second of
+   *  silence and report which model answered. */
+  checkServer: (id?: string) => Promise<ServerCheck>;
+  /** What a saved server (the one in use without an id) lists at /models;
+   *  `models` is null when it keeps no list or did not answer. */
+  serverModels: (id?: string) => Promise<{ models: ServerModel[] | null }>;
   patchSettings: (patch: Partial<UserSettings>) => Promise<UserSettings>;
   onSettingsChanged: (cb: (s: UserSettings) => void) => () => void;
 

@@ -243,6 +243,16 @@ const MOCK = `
     switchServerKey: async () => ({ ok: true }),
     forgetServerKey: async () => ({ ok: true }),
     serverKeyIds: async () => [],
+    checkServer: async () => {
+      await new Promise((r) => setTimeout(r, 900));
+      return { verdict: 'match', asked: 'whisper-large-v3-turbo', answered: 'whisper-large-v3-turbo', ms: 930 };
+    },
+    serverModels: async () => ({ models: [
+      { id: 'parakeet-tdt-0.6b-v2', label: 'Parakeet TDT 0.6B v2' },
+      { id: 'whisper-large-v3-turbo', label: 'Whisper large-v3 turbo', default: true },
+      { id: 'whisper-large-v3-sr-cmb', label: 'Whisper large-v3 Serbian' },
+      { id: 'default', label: "Server's choice" },
+    ] }),
     usageGet: async () => ({ since: Date.now() - 3 * 86400_000, segments: 41, seconds: 618, cost: 0.062, chars: 9120 }),
     listDisplays: async () => ([
       { id: 1, label: '27M2N3500FQ', primary: true, internal: false, bounds: { x: 0, y: 0, width: 2560, height: 1440 }, scaleFactor: 1 },

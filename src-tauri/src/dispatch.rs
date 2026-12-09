@@ -232,6 +232,12 @@ pub fn dispatch(
             crate::config::forget_server_key(&s(args, 0));
             json!({ "ok": true })
         }
+        // Which model a saved server really answers with (the one in use when
+        // no id is given). Sends it one second of silence; blocks this worker
+        // for as long as the server takes, which is why it is its own call.
+        "checkServer" => json!(crate::transcribe::check_server(&s(args, 0))),
+        // The models a saved server lists, to choose from. A read; no audio.
+        "serverModels" => crate::transcribe::server_models(&s(args, 0)),
         "serverKeyIds" => {
             let ids: Vec<String> = args
                 .first()
