@@ -141,6 +141,10 @@ one in use, so the model name is chosen rather than typed. A server that also
 sends a `label` per model gets its own names shown, and one that marks a model
 `default: true` shows it under **Server's choice**, which sends `default` and lets
 the server decide. The Model name field suggests the same names while you type.
+The list is read again while Settings is open (when the window comes forward,
+every 20 seconds and after each Check), so a model added to or taken off the
+server appears or goes by itself. A model in use that the server no longer lists
+stays in the list, marked, until you choose another.
 
 **Check** sends the server one second of silence asking for `verbose_json` and
 says which model answered, because a server may answer a model name it does not
@@ -171,7 +175,8 @@ ours. What it sends, it sends only to the places below.
   still works (it reads OpenAI's list of models); no audio goes with it.
 - **Your own server**: each recorded phrase, with the same vocabulary and
   context, goes to the address you entered and nowhere else. Settings also reads
-  the list of models of the server in use when it opens, and **Check** (or saving a
+  the list of models of the server in use while it is open (every 20 seconds while
+  visible), and **Check** (or saving a
   server, or putting it or one of its models in use) sends it one second of
   silence; nothing of yours goes with either.
 - **A local model**: your voice is not sent anywhere. Models and engines are

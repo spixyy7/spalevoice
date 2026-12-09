@@ -988,6 +988,16 @@ ol.sv-mp-steps {
 .sv-mp-panel > .sv-mp-srvmodels { margin-top: 14px; }
 .sv-mp-srvmodels > .sv-mp-srvlist { margin-top: 6px; }
 .sv-mp-srv-head { font-size: 12.5px; font-weight: 500; color: var(--sv-ink); }
+/* The model in use that the server no longer lists: chosen, but marked, with
+   the reason written out in full rather than cut to one line. */
+.sv-mp-srv.gone .sv-mp-srv-main { cursor: default; }
+.sv-mp-srv-warn { flex: none; color: var(--sv-over-ink); }
+.sv-mp-srv.gone .sv-mp-srv-addr {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--sv-over-ink);
+  white-space: normal;
+}
 
 .sv-mp > .sv-disc { border-top: 1px solid var(--sv-rule-soft); }
 

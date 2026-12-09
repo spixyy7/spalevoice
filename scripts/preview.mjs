@@ -249,9 +249,7 @@ const MOCK = `
     },
     serverModels: async () => ({ models: [
       { id: 'parakeet-tdt-0.6b-v2', label: 'Parakeet TDT 0.6B v2' },
-      { id: 'whisper-large-v3-turbo', label: 'Whisper large-v3 turbo', default: true },
-      { id: 'whisper-large-v3-sr-cmb', label: 'Whisper large-v3 Serbian' },
-      { id: 'default', label: "Server's choice" },
+      { id: 'whisper-large-v3-turbo', label: 'Whisper large-v3 turbo' },
     ] }),
     usageGet: async () => ({ since: Date.now() - 3 * 86400_000, segments: 41, seconds: 618, cost: 0.062, chars: 9120 }),
     listDisplays: async () => ([

@@ -56,6 +56,8 @@ const langsLabel = (lang: UiLang, model: string, serverModel = '') => {
 
 /** A model name as a server compares it: no publisher, no case, `_` as `-`
  *  (`modelKey` in transcribe.rs, which the check uses). */
+/** How often the open settings read the own server's model list again. */
+const SRV_MODELS_EVERY = 20_000;
 const modelKey = (name: string) => (name || '').trim().split('/').pop()!.trim().toLowerCase().replace(/_/g, '-');
 
 const fmtSize = (bytes: number) => {
@@ -279,6 +281,7 @@ export const ModelPicker: React.FC<{
   // when asked, and by itself when a server is saved or put in use, which is
   // when a misspelt name or a missing model would otherwise go unnoticed.
   const activeEntry = servers.find((x) => x.id === activeId);
+  const reloadSrvModels = useRef<() => Promise<void>>(async () => {});
   const activeOf = activeEntry ? `${activeEntry.url}|${activeEntry.model}` : `${serverUrl}|${serverModel}`;
   const runCheck = useCallback(async (id: string, of: string) => {
     const n = ++checkSeq.current;
@@ -289,22 +292,51 @@ export const ModelPicker: React.FC<{
     // A check started later owns the line; this one's answer is about a
     // server that is no longer the question.
     if (n === checkSeq.current) setCheck({ id, of, result });
+    // What the server answered with may be a model it has just gained or lost.
+    void reloadSrvModels.current();
   }, [lang]);
 
   // What the server in use lists, so its model is chosen from a list rather
   // than typed: a server that keeps none (most only answer transcriptions)
   // leaves the typed name as the only way.
+  //
+  // The list is the server's, so it is read again while it is on screen: a
+  // model taken off the server leaves the list, and a new one joins it,
+  // without reopening Settings. Read when the window comes forward, every
+  // SRV_MODELS_EVERY while it is visible, and after each Check. A read that
+  // fails keeps the list already shown: one missed answer is not the server
+  // taking its models away.
   const [srvModels, setSrvModels] = useState<{ key: string; models: ServerModel[] | null } | null>(null);
   const srvModelsKey = activeEntry ? `${activeEntry.id}|${activeEntry.url}` : '';
   const loadSrvModels = useCallback(async () => {
     if (!srvModelsKey) return;
-    try {
-      const r = await window.spaleVoice.serverModels(srvModelsKey.split('|')[0]);
-      setSrvModels({ key: srvModelsKey, models: r?.models ?? null });
-    } catch { setSrvModels({ key: srvModelsKey, models: null }); }
+    let models: ServerModel[] | null = null;
+    let failed = false;
+    try { models = (await window.spaleVoice.serverModels(srvModelsKey.split('|')[0]))?.models ?? null; }
+    catch { failed = true; }
+    setSrvModels((prev) => {
+      const same = prev?.key === srvModelsKey;
+      if ((failed || models === null) && same && prev!.models) return prev;
+      if (same && JSON.stringify(prev!.models) === JSON.stringify(models)) return prev;
+      return { key: srvModelsKey, models };
+    });
   }, [srvModelsKey]);
-  useEffect(() => { void loadSrvModels(); }, [loadSrvModels]);
+  useEffect(() => {
+    if (!srvModelsKey) return;
+    void loadSrvModels();
+    const visible = () => document.visibilityState === 'visible';
+    const again = () => { if (visible()) void loadSrvModels(); };
+    const timer = window.setInterval(again, SRV_MODELS_EVERY);
+    window.addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', again);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, [srvModelsKey, loadSrvModels]);
   const listed = srvModels?.key === srvModelsKey ? srvModels.models : null;
+  reloadSrvModels.current = loadSrvModels;
 
   const resetServerDrafts = () => {
     setAddressDraft(null);
@@ -789,10 +821,25 @@ export const ModelPicker: React.FC<{
     // set to now when the server says.
     const current = activeServer?.model || SERVER_DEFAULT_MODEL;
     const serversDefault = listed?.find((m) => m.default);
+    // The model in use is not among the server's any more (taken off it, or
+    // never there): it stays in the list, chosen and marked, so the person
+    // sees why the answers come from another model and picks one that is.
+    const gone = !!listed?.length && !listed.some((m) => modelKey(m.id) === modelKey(current));
     const modelList = activeServer && listed && listed.length > 0 && editing === null && (
       <div className="sv-mp-srvmodels">
         <div className="sv-mp-srv-head">{t(lang, 'models.server.models', { name: serverLabel(activeServer) })}</div>
         <div className="sv-mp-srvlist" role="radiogroup" aria-label={t(lang, 'models.server.models', { name: serverLabel(activeServer) })}>
+          {gone && activeServer.model && (
+            <div className="sv-mp-srv on gone">
+              <div className="sv-mp-srv-main" role="radio" aria-checked="true" aria-disabled="true">
+                <AlertTriangle size={14} className="sv-mp-srv-warn" aria-hidden="true" />
+                <span className="sv-mp-srv-text">
+                  <span className="sv-mp-srv-name">{activeServer.model}</span>
+                  <span className="sv-mp-srv-addr">{t(lang, 'models.server.models.gone', { name: serverLabel(activeServer) })}</span>
+                </span>
+              </div>
+            </div>
+          )}
           {listed.map((m) => {
             const on = modelKey(m.id) === modelKey(current);
             const choice = modelKey(m.id) === 'default';
