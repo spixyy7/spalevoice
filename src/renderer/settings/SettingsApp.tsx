@@ -17,6 +17,8 @@ import type {
 } from '../../shared/types';
 import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
+import { AUTO, effectiveLang, langName } from '../../shared/languages';
+import { LanguagePicker } from './LanguagePicker';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
   sameAccelerator, sameKeys, withPresses, pressesOf, PRESS_WINDOW_MS,
@@ -71,22 +73,14 @@ const recordingModes = (lang: UiLang) => [
 const recordingModeHint = (lang: UiLang, mode: RecordingMode) =>
   t(lang, `settings.recording.hint.${mode}`);
 
-/** Auto comes first because it is the only setting that can return a language
- *  you did not name — lock it to English and Mandarin comes back as English
- *  letters, not characters. The rest buy precision at the cost of that.
- *
- *  The names are the ones the INTERFACE language uses for those languages, not
- *  endonyms. Endonyms belong to the first-run picker alone, where the reader by
- *  definition cannot yet read the interface language. */
-const langModes = (lang: UiLang) => [
-  { value: 'sr-en' as DictationLang, label: t(lang, 'lang.auto') },
-  { value: 'sr' as DictationLang, label: t(lang, 'lang.sr') },
-  { value: 'en' as DictationLang, label: t(lang, 'lang.en') },
-  { value: 'zh' as DictationLang, label: t(lang, 'lang.zh') },
-];
-
+/** The line under "Language", for the language the next sentence is actually
+ *  sent in. Auto, Serbian, English and Chinese have sentences of their own;
+ *  every other language shares one with its name in it. */
+const HINTED_LANGS: ReadonlyArray<DictationLang> = [AUTO, 'sr', 'en', 'zh'];
 const langHint = (lang: UiLang, spoken: DictationLang) =>
-  t(lang, `settings.dictation.hint.${spoken}`);
+  HINTED_LANGS.includes(spoken)
+    ? t(lang, `settings.dictation.hint.${spoken}`)
+    : t(lang, 'settings.dictation.hint.one', { language: langName(lang, spoken, true) });
 
 const sensitivityModes = (lang: UiLang) => [
   { value: 'low' as MicSensitivity, label: t(lang, 'settings.sensitivity.low') },
@@ -1251,11 +1245,18 @@ export const SettingsApp: React.FC = () => {
           <Section label={t(uiLang, 'home.quick')}>
             <Row
               label={t(uiLang, 'settings.dictation.label')}
-              desc={langHint(uiLang, s.language)}
-              keywords="chinese mandarin kineski srpski english jezik"
+              desc={langHint(uiLang, effectiveLang(modelName, s.serverModel ?? '', s.language))}
+              keywords="language languages auto detect chinese mandarin serbian english german russian jezik jezici kineski srpski engleski 语言"
               stacked
             >
-              <Segmented value={s.language} options={langModes(uiLang)} onChange={(v) => void patch({ language: v })} />
+              <LanguagePicker
+                lang={uiLang}
+                value={s.language}
+                model={modelName}
+                serverModel={s.serverModel ?? ''}
+                modelLabel={modelLabel}
+                onChange={(v) => void patch({ language: v })}
+              />
             </Row>
             <Row
               label={t(uiLang, 'settings.mic.label')}

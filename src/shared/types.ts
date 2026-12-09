@@ -8,9 +8,11 @@ export type { MissingKey, ModelProvider } from './models';
 /** Visual state of the floating bubble + engine. */
 export type VoiceBubbleState = 'idle' | 'recording' | 'processing' | 'success' | 'error';
 
-/** Forced dictation language. 'sr-en' = auto-detect (let the model decide);
- *  'en' / 'sr' = force a single language hint for higher precision. */
-export type DictationLang = 'sr-en' | 'en' | 'sr' | 'zh';
+/** The dictation language. 'sr-en' = auto-detect (let the model decide);
+ *  anything else is the ISO code of a language in shared/languages.json, sent
+ *  to the model as a hint for higher precision. Which of them a model hears is
+ *  `supportFor` in shared/languages.ts. */
+export type DictationLang = string;
 
 /** Result of a transcription round-trip. */
 export interface TranscribeResult {

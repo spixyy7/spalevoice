@@ -423,18 +423,22 @@ pub(super) fn boot() {
 // ─── Running one ─────────────────────────────────────────────────────────────
 
 /// The language this model is run in, or the sentence that says it cannot be.
-/// `sr-en` — the mixed mode, and the default — runs as English: these models
-/// are chosen for English, and neither knows Serbian.
-fn language_for(family: Family, lang: &str) -> Result<&'static str, String> {
+/// `sr-en` — auto-detect — runs as English: neither model can detect, and
+/// both were chosen for English. Cohere is told any of its fourteen.
+///
+/// The dictation handler has already held the language to what the model
+/// hears (`langs::effective`), so the refusals below are the last line, not
+/// the first.
+fn language_for(family: Family, lang: &str) -> Result<&str, String> {
     match (family, lang) {
-        (_, "en") | (_, "sr-en") => Ok("en"),
-        (Family::Cohere, "zh") => Ok("zh"),
+        (_, "en") | (_, crate::langs::AUTO) => Ok("en"),
+        (Family::Cohere, l) if crate::langs::codes(crate::langs::Set::Cohere).contains(&l) => Ok(l),
         (Family::Parakeet, _) => Err(
-            "Parakeet only understands English. For Serbian or Chinese, choose a Whisper model in Settings."
+            "Parakeet only understands English. For other languages, choose a Whisper model in Settings."
                 .to_string(),
         ),
         (Family::Cohere, _) => Err(
-            "Cohere Transcribe does not understand Serbian. For Serbian, choose a Whisper model in Settings."
+            "Cohere Transcribe does not understand this language. Choose a Whisper model in Settings."
                 .to_string(),
         ),
     }
@@ -601,6 +605,12 @@ mod tests {
         assert_eq!(language_for(Family::Cohere, "zh"), Ok("zh"));
         assert_eq!(language_for(Family::Cohere, "sr-en"), Ok("en"));
         assert!(language_for(Family::Cohere, "sr").is_err());
+        // Every one of Cohere's fourteen, and nothing past them.
+        for l in ["de", "fr", "ja", "ar", "el", "vi"] {
+            assert_eq!(language_for(Family::Cohere, l), Ok(l));
+        }
+        assert!(language_for(Family::Cohere, "ru").is_err());
+        assert!(language_for(Family::Parakeet, "de").is_err());
     }
 
     #[test]

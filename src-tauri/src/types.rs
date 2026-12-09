@@ -83,16 +83,39 @@ pub enum VoiceBubbleState {
     Error,
 }
 
-/// Forced dictation language. `sr-en` = auto-detect (let the model decide);
-/// `en` / `sr` = force a single language hint for higher precision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DictationLang {
-    /// `sr-en`, and the hyphen is part of the value.
-    SrEn,
-    En,
-    Sr,
-    Zh,
+/// The dictation language. `sr-en` = auto-detect (let the model decide), and
+/// the hyphen is part of the value; anything else is the ISO code of a
+/// language some model hears (`src/shared/languages.json`), sent to the model
+/// as a hint for higher precision.
+///
+/// It was an enum of four. It is a checked string now because the list is
+/// data — a hundred languages, read from the same file as the window — and a
+/// value that is not on it does not deserialize, exactly as a fifth variant
+/// would not have.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct DictationLang(std::borrow::Cow<'static, str>);
+
+impl DictationLang {
+    pub const AUTO: DictationLang = DictationLang(std::borrow::Cow::Borrowed("sr-en"));
+    pub const SR: DictationLang = DictationLang(std::borrow::Cow::Borrowed("sr"));
+    pub const EN: DictationLang = DictationLang(std::borrow::Cow::Borrowed("en"));
+    pub const ZH: DictationLang = DictationLang(std::borrow::Cow::Borrowed("zh"));
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for DictationLang {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        if crate::langs::is_valid(&s) {
+            Ok(DictationLang(std::borrow::Cow::Owned(s)))
+        } else {
+            Err(serde::de::Error::custom(format!("not a dictation language: {s:?}")))
+        }
+    }
 }
 
 /// What the provider says a call cost, when it reports it. Most report no cost
@@ -460,7 +483,7 @@ pub struct HistoryEntry {
 }
 
 fn history_lang() -> DictationLang {
-    DictationLang::SrEn
+    DictationLang::AUTO
 }
 
 // ─── Local models ────────────────────────────────────────────────────────────
@@ -738,7 +761,7 @@ impl Default for UserSettings {
             server_model: String::new(),
             server_id: String::new(),
             servers: Vec::new(),
-            language: DictationLang::Sr,
+            language: DictationLang::SR,
             mic_id: String::new(),
             recording_mode: RecordingMode::Toggle,
             remove_fillers: false,
@@ -838,13 +861,13 @@ impl<'de> Deserialize<'de> for UserSettings {
         take(&mut raw, "serverModel", &mut s.server_model);
         take(&mut raw, "serverId", &mut s.server_id);
         take(&mut raw, "servers", &mut s.servers);
-        // Not `take`: a language that is not one of the four is auto-detect, not
-        // the default. `migrate()`'s VALID_LANGS clamp lands on 'sr-en', and it
+        // Not `take`: a language no model hears is auto-detect, not the
+        // default. `migrate()`'s `langs::is_valid` clamp lands on 'sr-en', and it
         // has to happen here — by the time the value is typed, the string that
         // failed is gone and nothing downstream can tell it apart from a key
         // that was never there.
         if let Some(v) = raw.remove("language") {
-            s.language = serde_json::from_value::<DictationLang>(v).unwrap_or(DictationLang::SrEn);
+            s.language = serde_json::from_value::<DictationLang>(v).unwrap_or(DictationLang::AUTO);
         }
         take(&mut raw, "micId", &mut s.mic_id);
         // 'ptt' was removed: it advertised global push-to-talk but behaved like
@@ -943,7 +966,7 @@ mod tests {
         assert_eq!(d.model, "gpt-transcribe");
         // 'sr', NOT the 'sr-en' an invalid value falls back to. They are
         // different values and both are in config.ts.
-        assert_eq!(d.language, DictationLang::Sr);
+        assert_eq!(d.language, DictationLang::SR);
         assert_eq!(d.recording_mode, RecordingMode::Toggle);
         assert!(!d.remove_fillers);
         assert!(d.auto_punctuation);
@@ -1093,7 +1116,7 @@ mod tests {
 
         // Spot-checks on the ones with a shape of their own.
         assert_eq!(s.cloud_display, CloudDisplay::Id(7));
-        assert_eq!(s.language, DictationLang::Zh);
+        assert_eq!(s.language, DictationLang::ZH);
         assert_eq!(s.cloud_position, CloudPosition::TopRight);
         assert_eq!(s.model_generation, Some(2));
     }
@@ -1161,13 +1184,15 @@ mod tests {
     }
 
     #[test]
-    fn a_language_that_is_not_one_of_the_four_is_auto_detect_not_the_default() {
-        // The clamp in migrate(): VALID_LANGS misses, so it lands on 'sr-en'.
-        assert_eq!(settings_from(r#"{"language":"de"}"#).language, DictationLang::SrEn);
+    fn a_language_no_model_hears_is_auto_detect_not_the_default() {
+        // The clamp in migrate(): `langs::is_valid` misses, so it lands on 'sr-en'.
+        assert_eq!(settings_from(r#"{"language":"xx"}"#).language, DictationLang::AUTO);
+        // Every language some model hears is kept.
+        assert_eq!(settings_from(r#"{"language":"de"}"#).language.as_str(), "de");
         // A key that was never there is a different question, and gets the
         // default instead.
-        assert_eq!(settings_from("{}").language, DictationLang::Sr);
-        assert_eq!(settings_from(r#"{"language":"zh"}"#).language, DictationLang::Zh);
+        assert_eq!(settings_from("{}").language, DictationLang::SR);
+        assert_eq!(settings_from(r#"{"language":"zh"}"#).language, DictationLang::ZH);
     }
 
     #[test]
@@ -1229,7 +1254,7 @@ mod tests {
             missing_key: None,
             model: "local-small".into(),
             hotkey: DEFAULT_HOTKEY.into(),
-            lang: DictationLang::SrEn,
+            lang: DictationLang::AUTO,
             mic_id: String::new(),
         };
         assert!(json(&cfg).contains("\"missingKey\":null"));
@@ -1337,7 +1362,7 @@ mod tests {
     fn a_history_row_from_before_the_language_field_is_still_readable() {
         let e: HistoryEntry = serde_json::from_str(r#"{"id":"a","text":"hi","ts":1755000000000}"#)
             .expect("an entry with an id, text and a ts is an entry");
-        assert_eq!(e.lang, DictationLang::SrEn);
+        assert_eq!(e.lang, DictationLang::AUTO);
         assert_eq!(e.chars, 0);
         // And one that isEntry() would have thrown out is thrown out here too,
         // rather than being repaired into a row nobody wrote.
@@ -1374,7 +1399,7 @@ mod tests {
         assert_eq!(json(&OutputMode::Clipboard), "\"clipboard\"");
         assert_eq!(json(&ThemePref::System), "\"system\"");
         assert_eq!(json(&UiLang::Zh), "\"zh\"");
-        assert_eq!(json(&DictationLang::SrEn), "\"sr-en\"");
+        assert_eq!(json(&DictationLang::AUTO), "\"sr-en\"");
         assert_eq!(json(&MissingKey::ElevenLabs), "\"elevenlabs\"");
         assert_eq!(json(&MissingKey::OpenAi), "\"openai\"");
         assert_eq!(json(&MissingKey::Server), "\"server\"");

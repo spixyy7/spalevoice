@@ -65,7 +65,6 @@ const DEFAULT_SOUND_VOLUME: f64 = 0.8;
 /// renderer owns the synthesis and this is only the NAME it is asked for, so
 /// the list below and CUE_PACKS in src/renderer/audio/cues.ts must agree.
 const DEFAULT_CUE_SOUND: &str = "minimal";
-const VALID_LANGS: [&str; 4] = ["sr-en", "en", "sr", "zh"];
 const VALID_SENSITIVITY: [&str; 3] = ["low", "medium", "high"];
 const VALID_NOISE: [&str; 3] = ["off", "light", "strong"];
 /// "bridge", the default before "minimal", is not on the list, so a saved
@@ -576,7 +575,7 @@ pub fn migrate(raw: &Value) -> Value {
     let lang_ok = merged
         .get("language")
         .and_then(|v| v.as_str())
-        .map(|l| VALID_LANGS.contains(&l))
+        .map(crate::langs::is_valid)
         .unwrap_or(false);
     if !lang_ok {
         merged.insert("language".to_string(), json!("sr-en"));
@@ -1082,7 +1081,7 @@ pub fn mic_id() -> String {
 pub fn lang() -> String {
     let s = load_settings(false);
     let l = s.get("language").and_then(|v| v.as_str()).unwrap_or("");
-    if VALID_LANGS.contains(&l) {
+    if crate::langs::is_valid(l) {
         l.to_string()
     } else {
         "sr-en".to_string()
@@ -1430,11 +1429,11 @@ pub fn set_mic(mic_id: &str) {
     patch_settings(&json!({ "micId": mic_id }));
 }
 
-/// Silently ignores a language that is not one of the four. The caller is the
+/// Silently ignores a language no model in the catalogue hears. The caller is the
 /// bridge, and a renderer that has been made to ask for something else must not
 /// be able to write it into everybody's config.
 pub fn set_lang(lang: &str) {
-    if VALID_LANGS.contains(&lang) {
+    if crate::langs::is_valid(lang) {
         patch_settings(&json!({ "language": lang }));
     }
 }
@@ -1698,7 +1697,10 @@ mod tests {
         assert_eq!(migrate(&json!({ "soundVolume": 0 }))["soundVolume"], json!(0.05));
         assert_eq!(migrate(&json!({ "soundVolume": 9 }))["soundVolume"], json!(1));
         assert_eq!(migrate(&json!({ "uiLanguage": "de" }))["uiLanguage"], json!("en"));
-        assert_eq!(migrate(&json!({ "language": "fr" }))["language"], json!("sr-en"));
+        assert_eq!(migrate(&json!({ "language": "xx" }))["language"], json!("sr-en"));
+        // Any language some model hears is kept, whichever model is selected
+        // now: the host holds each sentence to the model, not the file.
+        assert_eq!(migrate(&json!({ "language": "fr" }))["language"], json!("fr"));
         assert_eq!(migrate(&json!({ "noiseSuppression": 7 }))["noiseSuppression"], json!("off"));
         // A cue name the renderer does not know is silence with no
         // explanation, so anything unrecognised goes back to the default.

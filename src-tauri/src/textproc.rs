@@ -66,19 +66,24 @@ pub enum Lang {
     En,
     Sr,
     Zh,
+    /// Any other language a model hears — German, Russian, Japanese. Neither
+    /// word list applies: "kao" and "like" are words there, or nothing at all,
+    /// and only the hesitations every language shares are taken out.
+    Other,
 }
 
 impl Lang {
-    /// The wire strings the renderer already sends. Anything else — including a
-    /// value from an older settings file — comes back `None`, which
-    /// `rules_for` treats exactly the way TypeScript treats an absent
-    /// `language`: as "could be either", the cautious reading.
+    /// The wire strings the renderer already sends. Anything else that is not
+    /// a language — a value from a hand-edited settings file — comes back
+    /// `None`, which `rules_for` treats exactly the way TypeScript treats an
+    /// absent `language`: as "could be either", the cautious reading.
     pub fn from_wire(s: &str) -> Option<Lang> {
         match s {
             "sr-en" => Some(Lang::SrEn),
             "en" => Some(Lang::En),
             "sr" => Some(Lang::Sr),
             "zh" => Some(Lang::Zh),
+            other if crate::langs::is_known(other) => Some(Lang::Other),
             _ => None,
         }
     }
@@ -91,6 +96,7 @@ impl Lang {
             Lang::En => "en",
             Lang::Sr => "sr",
             Lang::Zh => "zh",
+            Lang::Other => "other",
         }
     }
 }
@@ -373,7 +379,7 @@ fn rules_for(lang: Option<Lang>) -> Vec<FillerRule> {
     match lang {
         Some(Lang::En) => UNIVERSAL.iter().chain(ENGLISH.iter()).copied().collect(),
         Some(Lang::Sr) => UNIVERSAL.iter().chain(SERBIAN.iter()).copied().collect(),
-        Some(Lang::Zh) => UNIVERSAL.to_vec(),
+        Some(Lang::Zh) | Some(Lang::Other) => UNIVERSAL.to_vec(),
         // `SrEn` / unset: both vocabularies are in play, so the Serbian reading
         // of a token wins wherever the two disagree. SERBIAN is listed first
         // and the matcher stops at the first rule that fires, which is what
@@ -2145,9 +2151,17 @@ mod tests {
     fn an_unknown_language_string_reads_as_could_be_either() {
         // An older settings file, or a value nobody added to the union: both
         // land on the cautious set, where the Serbian reading wins.
-        assert_eq!(Lang::from_wire("de"), None);
-        assert_eq!(p("Njegov um je oštar.", on("de")), "Njegov um je oštar.");
-        assert_eq!(p("So.", on("de")), "So.");
+        assert_eq!(Lang::from_wire("xx"), None);
+        assert_eq!(p("Njegov um je oštar.", on("xx")), "Njegov um je oštar.");
+        assert_eq!(p("So.", on("xx")), "So.");
+    }
+
+    #[test]
+    fn another_language_loses_only_the_hesitations_every_language_shares() {
+        assert_eq!(Lang::from_wire("de"), Some(Lang::Other));
+        // "So" is German too, and "like" means nothing to a German sentence.
+        assert_eq!(p("So ist es.", on("de")), "So ist es.");
+        assert_eq!(p("Ähm, uh, das ist gut.", on("de")), "Ähm das ist gut.");
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { Disclosure, Row, Segmented, useSearchQuery } from './controls';
 import type { DictationLang, LocalModelInfo, PublicConfig, SavedServer, ScanStatus, SystemCheck, UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, newServerId, providerFor, serverBase, serverLabel, SERVER_DEFAULT_MODEL, SERVER_MODEL } from '../../shared/models';
+import { codesOf, langName, supportFor } from '../../shared/languages';
 
 // ─── Choosing a model ────────────────────────────────────────────────────────
 // The page used to be three stacked groups: a dropdown of cloud models, two
@@ -41,6 +42,17 @@ export const DEFAULT_MODEL: string = CLOUD_MODELS[0].value;
 export const ENGINE_ID = '__engine__';
 
 type Where = 'local' | 'cloud';
+
+/** How many languages a model hears, for the corner of its row: "100 languages",
+ *  or the one it knows ("English only"). The dictation picker on Home lists
+ *  exactly these, so the number here is what somebody will find there. */
+const langsLabel = (lang: UiLang, model: string, serverModel = '') => {
+  const s = supportFor(model, serverModel);
+  const codes = codesOf(s.set);
+  return s.auto || codes.length > 1
+    ? t(lang, 'models.langs.many', { n: codes.length })
+    : t(lang, 'models.langs.one', { language: langName(lang, codes[0], true) });
+};
 
 const fmtSize = (bytes: number) => {
   const gb = bytes / 1024 ** 3;
@@ -461,7 +473,7 @@ export const ModelPicker: React.FC<{
       value,
       name: m.name,
       note: m.foreignPath ? t(lang, 'settings.local.already', { path: m.foreignPath }) : (blocked ?? noteFor(m)),
-      meta: fmtSize(m.bytes),
+      meta: `${fmtSize(m.bytes)} · ${langsLabel(lang, value)}`,
       state,
       stateKind: using && ready ? 'ok' : using && !busy ? 'fault' : undefined,
       // Too big for this machine and not here: there is nothing to set up.
@@ -541,7 +553,7 @@ export const ModelPicker: React.FC<{
       value: c.value,
       name: c.label,
       note: t(lang, `settings.model.hint.${c.value}`),
-      meta: vendor === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI',
+      meta: `${vendor === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI'} · ${langsLabel(lang, c.value)}`,
       state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
         : fault ? t(lang, 'settings.api.chip')
         : has ? t(lang, 'models.state.key')
@@ -705,7 +717,7 @@ export const ModelPicker: React.FC<{
       value: SERVER_MODEL,
       name: activeServer ? `${t(lang, 'models.server.name')} · ${serverLabel(activeServer)}` : t(lang, 'models.server.name'),
       note: t(lang, 'models.server.note'),
-      meta: t(lang, 'models.server.meta'),
+      meta: `${t(lang, 'models.server.meta')} · ${langsLabel(lang, SERVER_MODEL, activeServer?.model ?? serverModel)}`,
       state: using && has && !fault ? <><Check size={12} /> {t(lang, 'models.state.inuse')}</>
         : fault ? t(lang, 'settings.api.chip')
         : has ? t(lang, 'models.state.address')

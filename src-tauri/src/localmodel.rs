@@ -2300,10 +2300,11 @@ fn threads_for(cores: u32) -> u32 {
 /// between Serbian and English mid-sentence", which is exactly what whisper's
 /// language detection is for.
 fn whisper_lang(lang: &str) -> &str {
-    if lang == "sr-en" {
+    if lang == crate::langs::AUTO {
         "auto"
     } else {
-        lang
+        // Our codes are ISO's; whisper spells Javanese `jw`.
+        crate::langs::whisper_code(lang)
     }
 }
 

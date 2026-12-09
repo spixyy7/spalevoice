@@ -248,14 +248,11 @@ pub fn foreign_cyrillic(text: &str) -> bool {
 
 // ─── The language hint ───────────────────────────────────────────────────────
 
-fn lang_hint(lang: &str) -> Option<&'static str> {
-    match lang {
-        "en" => Some("en"),
-        "sr" => Some("sr"),
-        "zh" => Some("zh"),
-        // 'sr-en' → let the model auto-detect.
-        _ => None,
-    }
+/// The ISO code the model is told, or `None` to let it detect. Only a language
+/// in the catalogue is ever sent: the caller has already held it to what the
+/// selected model hears (`langs::effective`), and anything else is detection.
+fn lang_hint(lang: &str) -> Option<&str> {
+    (lang != crate::langs::AUTO && crate::langs::is_known(lang)).then_some(lang)
 }
 
 // ─── Model names ─────────────────────────────────────────────────────────────
@@ -1144,14 +1141,19 @@ pub fn transcribe_with(wav: &[u8], lang: &str, opts: &Options) -> TranscribeOutc
     let selected_model = model_from_settings(settings.as_ref());
     let hint = lang_hint(lang);
     let prompt = build_prompt(opts);
+    // Russian stays Russian. Everything else that comes back in Cyrillic is
+    // Serbian the model wrote in the alphabet nobody here types in.
+    let keep_cyrillic = crate::langs::keeps_cyrillic(lang);
 
     if crate::config::is_server_model(&selected_model) {
         return transcribe_on_server(
             own_server(settings.as_ref()),
             server_key(),
             wav,
-            hint,
+            // These servers run Whisper, which spells Javanese its own way.
+            hint.map(crate::langs::whisper_code),
             prompt.as_deref(),
+            keep_cyrillic,
         );
     }
 
@@ -1195,6 +1197,7 @@ pub fn transcribe_with(wav: &[u8], lang: &str, opts: &Options) -> TranscribeOutc
             }
         },
         |_| true,
+        keep_cyrillic,
     )
 }
 
@@ -1211,6 +1214,7 @@ fn transcribe_on_server(
     wav: &[u8],
     hint: Option<&str>,
     prompt: Option<&str>,
+    keep_cyrillic: bool,
 ) -> TranscribeOutcome {
     let Some(server) = server else {
         return TranscribeOutcome::failed(
@@ -1247,6 +1251,7 @@ fn transcribe_on_server(
         |reply| server_error_message(reply, &secrets),
         |e| server_unreachable_message(e, &host, &secrets),
         server_worth_retrying,
+        keep_cyrillic,
     )
 }
 
@@ -1278,6 +1283,7 @@ fn send_with_retries(
     refused: impl Fn(&Reply) -> String,
     unreachable: impl Fn(&ureq::Error) -> String,
     worth_retrying: impl Fn(&ureq::Error) -> bool,
+    keep_cyrillic: bool,
 ) -> TranscribeOutcome {
     let mut attempt = 0usize;
     loop {
@@ -1296,7 +1302,7 @@ fn send_with_retries(
                 let valid = reply.body.as_deref().and_then(|b| serde_json::from_str::<Value>(b).ok())
                     .is_some_and(|v| v.get("text").and_then(Value::as_str).is_some());
                 record_api_status(scope, if valid { ApiStatus::Working } else { ApiStatus::ServiceError });
-                return if valid { read_reply(reply.body.as_deref()) }
+                return if valid { read_reply_as(reply.body.as_deref(), keep_cyrillic) }
                     else { TranscribeOutcome::failed("The transcription service returned an invalid response.") };
             }
             Err(e) => {
@@ -1332,7 +1338,16 @@ fn precheck(eleven: bool, key: Option<&str>, wav: &[u8]) -> Option<TranscribeOut
 ///
 /// `None` is a body that could not be read at all, which lands in the same place
 /// an unparseable one does: the TypeScript's `res.json().catch(() => null)`.
+#[cfg(test)]
 fn read_reply(body: Option<&str>) -> TranscribeOutcome {
+    read_reply_as(body, false)
+}
+
+/// [`read_reply`], told whether the language asked for is written in Cyrillic
+/// (Russian, Ukrainian…), in which case the transcript is not converted to
+/// Serbian Latin. The noise check reads the converted text either way: its
+/// list is written in Latin.
+fn read_reply_as(body: Option<&str>, keep_cyrillic: bool) -> TranscribeOutcome {
     let data: Option<Value> = body.and_then(|b| serde_json::from_str(b).ok());
 
     // ONLY figures the provider actually reported — never an estimate. Present
@@ -1347,7 +1362,8 @@ fn read_reply(body: Option<&str>) -> TranscribeOutcome {
     // boolean `text`; here anything that is not a JSON string is treated as
     // absent. No provider sends one, and a number is not a transcript.
     let text_raw = data.as_ref().and_then(|d| d.get("text")).and_then(Value::as_str).unwrap_or("");
-    let text = cyr_to_lat(text_raw.trim());
+    let latin = cyr_to_lat(text_raw.trim());
+    let text = if keep_cyrillic { text_raw.trim().to_string() } else { latin.clone() };
 
     // A body that was not JSON at all ends up here as empty text and NO error:
     // the request succeeded, so there is nothing to tell the user to fix, and a
@@ -1356,7 +1372,7 @@ fn read_reply(body: Option<&str>) -> TranscribeOutcome {
     // The usage still rides along even when the transcript turns out to be room
     // tone. It was billed either way, and dropping it would make the spend
     // readout quietly understate what the month cost.
-    if text.is_empty() || is_noise(&text) {
+    if text.is_empty() || is_noise(&latin) {
         return TranscribeOutcome { text: String::new(), error: None, usage };
     }
     TranscribeOutcome { text, error: None, usage }
@@ -1943,9 +1959,14 @@ mod tests {
         assert_eq!(lang_hint("en"), Some("en"));
         assert_eq!(lang_hint("sr"), Some("sr"));
         assert_eq!(lang_hint("zh"), Some("zh"));
+        // Every language some model hears is passed on as it is.
+        assert_eq!(lang_hint("de"), Some("de"));
+        assert_eq!(lang_hint("yue"), Some("yue"));
         // 'sr-en' is the one mode that may come back in a language nobody named.
         assert_eq!(lang_hint("sr-en"), None);
-        assert_eq!(lang_hint("de"), None);
+        // Anything else is not a language, and asking for it would be a 400.
+        assert_eq!(lang_hint("xx"), None);
+        assert_eq!(lang_hint(""), None);
     }
 
     // ── model names ──────────────────────────────────────────────────────────
@@ -2121,13 +2142,13 @@ mod tests {
 
     #[test]
     fn a_server_with_no_address_is_refused_before_a_request_is_built() {
-        let out = transcribe_on_server(None, Some("sk-server".into()), b"RIFF", None, None);
+        let out = transcribe_on_server(None, Some("sk-server".into()), b"RIFF", None, None, false);
         let said = out.error.unwrap_or_default();
         assert!(said.contains("address") && said.contains("Settings"), "{said}");
         assert!(out.text.is_empty());
         // An address, and nothing recorded: the same refusal every route gives.
         let server = OwnServer { base: "http://192.168.1.20:8000/v1".into(), model: "whisper-1".into() };
-        let out = transcribe_on_server(Some(server), None, &[], None, None);
+        let out = transcribe_on_server(Some(server), None, &[], None, None, false);
         assert_eq!(out.error.as_deref(), Some("empty audio"));
     }
 
@@ -2500,6 +2521,12 @@ mod tests {
     fn a_transcript_is_transliterated_and_trimmed_on_the_way_out() {
         let out = read_reply(Some(r#"{"text":"  Здраво, Ђорђе  "}"#));
         assert_eq!(out.text, "Zdravo, Đorđe");
+    }
+
+    #[test]
+    fn russian_asked_for_comes_back_in_russian() {
+        let out = read_reply_as(Some(r#"{"text":"  Привет, как дела?  "}"#), true);
+        assert_eq!(out.text, "Привет, как дела?");
     }
 
     #[test]

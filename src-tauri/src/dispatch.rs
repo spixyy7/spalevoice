@@ -562,9 +562,18 @@ fn notify(body: &str) {
 }
 
 fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
-    let use_lang = if lang.is_empty() { crate::relay::dictation_lang() } else { lang.to_string() };
+    let asked = if lang.is_empty() { crate::relay::dictation_lang() } else { lang.to_string() };
     let settings = crate::config::settings();
     let model = settings.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+    let server_model = settings.get("serverModel").and_then(Value::as_str).unwrap_or("").to_string();
+    // Held to what the selected model hears. The language is saved once for
+    // every model, so Serbian chosen under Whisper is still the setting after a
+    // switch to Parakeet — and Parakeet is then run in English rather than
+    // refusing every sentence. The settings window shows the same choice.
+    let use_lang = crate::langs::effective(&model, &server_model, &asked);
+    if use_lang != asked {
+        crate::logline(&format!("[transcribe] {asked} is not a language {model} hears; using {use_lang}"));
+    }
 
     let Ok(wav) = crate::transcribe::decode_wav_base64(wav_base64) else {
         return json!({ "text": "", "error": "the recording could not be read" });
@@ -602,7 +611,10 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
     // Auto-detect, and it came back in a language nobody dictates here. Asking
     // again with Serbian named costs one more request on the rare utterance
     // this happens to; not asking types a sentence in half-converted Russian.
-    if use_lang == "sr-en" && crate::transcribe::foreign_cyrillic(&raw_text) {
+    if use_lang == crate::langs::AUTO
+        && crate::langs::supports(&model, &server_model, "sr")
+        && crate::transcribe::foreign_cyrillic(&raw_text)
+    {
         crate::logline("[transcribe] auto-detect answered in another language — asking again as Serbian");
         // A failure here keeps the first answer: it is wrong, and it is still
         // closer to what was said than nothing.
@@ -630,7 +642,14 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
     // documents; and it produces the family's stock "Thanks for watching" on
     // room tone exactly like its hosted cousins do. Both guards apply to both
     // paths — as does the third: the script sample handed straight back.
-    let text = crate::transcribe::cyr_to_lat(&raw_text);
+    //
+    // Unless the language asked for is written in Cyrillic and is not Serbian:
+    // Russian run through the Serbian alphabet comes out half Latin.
+    let text = if crate::langs::keeps_cyrillic(&use_lang) {
+        raw_text.trim().to_string()
+    } else {
+        crate::transcribe::cyr_to_lat(&raw_text)
+    };
     if text.is_empty()
         || crate::transcribe::is_noise_for(&text, crate::transcribe::wav_seconds(&wav))
         || crate::transcribe::is_seed_echo(&text, options.seed)

@@ -38,6 +38,7 @@ mod core;
 mod events;
 mod hotkeys;
 mod inject;
+mod langs;
 mod mic;
 mod crash;
 mod dispatch;

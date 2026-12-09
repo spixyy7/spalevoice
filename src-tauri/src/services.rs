@@ -130,7 +130,7 @@ const MAX_ENTRIES: usize = 500;
 pub struct HistoryEntry {
     pub id: String,
     pub text: String,
-    /// `DictationLang` — `sr-en`, `en`, `sr` or `zh` — but deliberately NOT
+    /// `DictationLang` — `sr-en` or a language code — but deliberately NOT
     /// validated. A file naming a language this build has never heard of keeps
     /// its entry; dropping the transcript would be a strange punishment for a
     /// tag nothing reads back except a filter chip.
