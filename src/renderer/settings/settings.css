@@ -1444,28 +1444,31 @@ ol.sv-mp-steps {
    scrollbar is hidden and the box draws its own, in the box beside the rows,
    so the list never borrows the window's.
 
-   The choice is inverted ink, as everywhere: one pill under the chosen row,
-   which glides to the next choice rather than jumping. The words on the new
-   row turn over a beat later, when the pill is nearly there — turned at once,
-   they would be chassis-on-well for the length of the glide.
+   Compact and legible first. A row is one line, 28px: the name in full ink,
+   the language's own name beside it in the dim ink (the 6.6:1 one, not the
+   silkscreen faint). The chosen row is a soft tint of ink with a tick — the
+   text on it stays ink, so nothing on screen is ever low-contrast, including
+   while the pill is gliding to a new row.
 
-   Motion is finite, like the rest of the window: rows arrive in a short
-   cascade when the list changes, the tick draws itself once, and the edges
-   fade only while there is more list beyond them. */
+   Motion is finite, like the rest of the window: rows settle in a short
+   cascade when the list changes, the pill glides, the tick draws itself once,
+   and the edges fade only a little, and only while there is more beyond. */
 @property --sv-lp-ft { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --sv-lp-fb { syntax: '<length>'; inherits: false; initial-value: 0px; }
 
 .sv-lp {
   --sv-lp-glide: cubic-bezier(0.22, 1, 0.36, 1);
   --sv-lp-pop: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --sv-lp-pick: color-mix(in srgb, var(--sv-ink) 11%, transparent);
+  --sv-lp-pick-edge: color-mix(in srgb, var(--sv-ink) 16%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
 }
 .sv-lp-box {
   border: 1px solid var(--sv-rule);
-  border-radius: 10px;
+  border-radius: var(--sv-r);
   background: var(--sv-well);
   overflow: hidden;
 }
@@ -1474,14 +1477,14 @@ ol.sv-mp-steps {
 .sv-lp-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 5px;
+  gap: 6px;
+  padding: 4px;
   border-bottom: 1px solid var(--sv-rule-soft);
 }
 .sv-lp-title {
   flex: 1 1 auto;
-  padding-left: 7px;
-  font-size: 12px;
+  padding-left: 8px;
+  font-size: 12.5px;
   color: var(--sv-ink-dim);
 }
 .sv-lp-search {
@@ -1490,9 +1493,9 @@ ol.sv-mp-steps {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
-  padding: 0 6px 0 9px;
-  border-radius: 7px;
+  height: 28px;
+  padding: 0 5px 0 8px;
+  border-radius: 6px;
   cursor: text;
   transition: background var(--sv-t) var(--sv-ease);
 }
@@ -1500,7 +1503,7 @@ ol.sv-mp-steps {
 .sv-lp-search:focus-within { background: var(--sv-press); }
 .sv-lp-search-icon {
   flex: none;
-  color: var(--sv-ink-faint);
+  color: var(--sv-ink-dim);
   transition: color var(--sv-t) var(--sv-ease), transform var(--sv-t) var(--sv-lp-pop);
 }
 .sv-lp-search:focus-within .sv-lp-search-icon { color: var(--sv-ink); transform: scale(1.08); }
@@ -1515,7 +1518,7 @@ ol.sv-mp-steps {
   color: var(--sv-ink);
   font-size: 13px;
 }
-.sv-lp-search input::placeholder { color: var(--sv-ink-faint); }
+.sv-lp-search input::placeholder { color: var(--sv-ink-dim); }
 .sv-lp-clear {
   flex: none;
   display: grid;
@@ -1526,9 +1529,9 @@ ol.sv-mp-steps {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: var(--sv-ink-faint);
+  color: var(--sv-ink-dim);
   cursor: pointer;
-  animation: sv-lp-pop-in 240ms var(--sv-lp-pop) both;
+  animation: sv-lp-pop-in 220ms var(--sv-lp-pop) both;
 }
 .sv-lp-clear:hover { color: var(--sv-ink); background: var(--sv-hover); }
 .sv-lp-chip {
@@ -1538,15 +1541,15 @@ ol.sv-mp-steps {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 10px;
+  height: 22px;
+  padding: 0 9px;
   border: 1px solid var(--sv-rule);
   border-radius: 999px;
   background: var(--sv-panel);
   font-size: 11.5px;
   color: var(--sv-ink-dim);
   white-space: nowrap;
-  animation: sv-lp-chip-in 340ms var(--sv-lp-glide) both;
+  animation: sv-lp-chip-in 300ms var(--sv-lp-glide) both;
 }
 .sv-lp-chip-model {
   min-width: 0;
@@ -1559,7 +1562,7 @@ ol.sv-mp-steps {
 /* ── the list, and the window it scrolls in ── */
 .sv-lp-view {
   position: relative;
-  height: 264px;
+  height: 216px;
 }
 .sv-lp-scroll {
   height: 100%;
@@ -1568,91 +1571,64 @@ ol.sv-mp-steps {
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sv-lp-ft), #000 calc(100% - var(--sv-lp-fb)), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--sv-lp-ft), #000 calc(100% - var(--sv-lp-fb)), transparent 100%);
-  transition: --sv-lp-ft 240ms var(--sv-ease), --sv-lp-fb 240ms var(--sv-ease);
+  transition: --sv-lp-ft 200ms var(--sv-ease), --sv-lp-fb 200ms var(--sv-ease);
 }
 .sv-lp-scroll::-webkit-scrollbar { display: none; }
-.sv-lp-view[data-top="1"] .sv-lp-scroll { --sv-lp-ft: 22px; }
-.sv-lp-view[data-bottom="1"] .sv-lp-scroll { --sv-lp-fb: 30px; }
+.sv-lp-view[data-top="1"] .sv-lp-scroll { --sv-lp-ft: 10px; }
+.sv-lp-view[data-bottom="1"] .sv-lp-scroll { --sv-lp-fb: 12px; }
 
 .sv-lp-list {
   position: relative;
-  padding: 5px 20px 6px 5px;
+  padding: 4px 16px 4px 4px;
 }
-.sv-lp-lone { padding: 5px; }
+.sv-lp-lone { padding: 4px; }
 
-/* The pill under the chosen row. */
+/* The pill under the chosen row: a tint, not a block. */
 .sv-lp-glide {
   position: absolute;
   top: 0;
-  left: 5px;
-  right: 20px;
-  border-radius: 7px;
-  background: var(--sv-ink);
-  box-shadow: var(--sv-edge-shadow);
+  left: 4px;
+  right: 16px;
+  border-radius: 6px;
+  background: var(--sv-lp-pick);
+  box-shadow: inset 0 0 0 1px var(--sv-lp-pick-edge);
   opacity: 0;
   pointer-events: none;
   transition:
-    transform 440ms var(--sv-lp-glide),
-    height 440ms var(--sv-lp-glide),
-    opacity 200ms var(--sv-ease);
+    transform 380ms var(--sv-lp-glide),
+    height 380ms var(--sv-lp-glide),
+    opacity 180ms var(--sv-ease);
 }
 .sv-lp-glide.on { opacity: 1; }
-.sv-lp-glide.instant { transition: opacity 200ms var(--sv-ease); }
+.sv-lp-glide.instant { transition: opacity 180ms var(--sv-ease); }
 
 .sv-lp-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px 0 7px;
-  border-radius: 7px;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border-radius: 6px;
   color: var(--sv-ink);
   cursor: pointer;
-  transition: color 160ms var(--sv-ease), background var(--sv-t-fast) var(--sv-ease);
-  animation: sv-lp-in 380ms var(--sv-lp-glide) both;
-  animation-delay: calc(var(--i, 0) * 16ms);
+  transition: background var(--sv-t-fast) var(--sv-ease);
+  animation: sv-lp-in 260ms var(--sv-lp-glide) both;
+  animation-delay: calc(var(--i, 0) * 12ms);
 }
 .sv-lp-row:hover:not(.on),
 .sv-lp-row.kb:not(.on) { background: var(--sv-hover); }
 .sv-lp-row.kb:not(.on) { box-shadow: inset 0 0 0 1px var(--sv-rule); }
 .sv-lp-row:active:not(.on) { background: var(--sv-press); }
-.sv-lp-row.on {
-  color: var(--sv-chassis);
-  cursor: default;
-  transition: color 200ms var(--sv-ease) 170ms;
-}
-.sv-lp-row.fixed { background: var(--sv-ink); }
-
-.sv-lp-code {
-  flex: none;
-  display: grid;
-  place-items: center;
-  min-width: 30px;
-  height: 20px;
-  padding: 0 5px;
-  border: 1px solid var(--sv-rule-soft);
-  border-radius: 5px;
-  background: var(--sv-panel);
-  font-family: var(--sv-font-mono);
-  font-size: 10.5px;
-  color: var(--sv-ink-faint);
-  transition: color 160ms var(--sv-ease), background 160ms var(--sv-ease), border-color 160ms var(--sv-ease);
-}
-.sv-lp-code.icon { color: var(--sv-ink-dim); }
-.sv-lp-row.on .sv-lp-code {
-  color: var(--sv-chassis);
-  background: transparent;
-  border-color: color-mix(in srgb, var(--sv-chassis) 38%, transparent);
-  transition-delay: 170ms;
-}
+.sv-lp-row.on { cursor: default; }
+.sv-lp-row.fixed { background: var(--sv-lp-pick); box-shadow: inset 0 0 0 1px var(--sv-lp-pick-edge); }
 
 .sv-lp-text {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 7px;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -1663,6 +1639,7 @@ ol.sv-mp-steps {
   text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 500;
+  color: var(--sv-ink);
 }
 .sv-lp-row.on .sv-lp-name { font-weight: 600; }
 .sv-lp-endo {
@@ -1670,13 +1647,8 @@ ol.sv-mp-steps {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
-  color: var(--sv-ink-faint);
-  transition: color 160ms var(--sv-ease);
-}
-.sv-lp-row.on .sv-lp-endo {
-  color: color-mix(in srgb, var(--sv-chassis) 68%, transparent);
-  transition-delay: 170ms;
+  font-size: 12.5px;
+  color: var(--sv-ink-dim);
 }
 
 .sv-lp-tick {
@@ -1685,48 +1657,49 @@ ol.sv-mp-steps {
   place-items: center;
   width: 16px;
   height: 16px;
+  color: var(--sv-ink);
   opacity: 0;
   transform: scale(0.6);
-  transition: opacity 140ms var(--sv-ease), transform 280ms var(--sv-lp-pop);
+  transition: opacity 140ms var(--sv-ease), transform 260ms var(--sv-lp-pop);
 }
 .sv-lp-tick path {
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-dasharray: 14;
   stroke-dashoffset: 0;
 }
-.sv-lp-row.on .sv-lp-tick { opacity: 1; transform: none; transition-delay: 150ms; }
-.sv-lp-row.on.drawn .sv-lp-tick path { animation: sv-lp-draw 380ms var(--sv-lp-glide) 200ms both; }
-.sv-lp-lock { flex: none; opacity: 0.7; }
+.sv-lp-row.on .sv-lp-tick { opacity: 1; transform: none; transition-delay: 120ms; }
+.sv-lp-row.on.drawn .sv-lp-tick path { animation: sv-lp-draw 340ms var(--sv-lp-glide) 160ms both; }
+.sv-lp-lock { flex: none; color: var(--sv-ink-dim); }
 
 .sv-lp-group {
   position: relative;
-  padding: 11px 8px 4px;
-  font-size: 11px;
+  padding: 8px 10px 3px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--sv-ink-faint);
-  animation: sv-lp-in 380ms var(--sv-lp-glide) both;
-  animation-delay: calc(var(--i, 0) * 16ms);
+  color: var(--sv-ink-dim);
+  animation: sv-lp-in 260ms var(--sv-lp-glide) both;
+  animation-delay: calc(var(--i, 0) * 12ms);
 }
 /* The first thing in the list after the pill, when there is no Auto row. */
-.sv-lp-glide + .sv-lp-group { padding-top: 4px; }
+.sv-lp-glide + .sv-lp-group { padding-top: 3px; }
 .sv-lp-empty {
-  padding: 34px 16px;
+  padding: 30px 16px;
   text-align: center;
   font-size: 12.5px;
   color: var(--sv-ink-dim);
-  animation: sv-lp-in 300ms var(--sv-lp-glide) both;
+  animation: sv-lp-in 260ms var(--sv-lp-glide) both;
 }
 
 /* ── the box's own scrollbar ── */
 .sv-lp-rail {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  right: 3px;
+  top: 5px;
+  bottom: 5px;
+  right: 2px;
   width: 12px;
   border-radius: 999px;
   transition: background var(--sv-t) var(--sv-ease), opacity var(--sv-t) var(--sv-ease);
@@ -1743,7 +1716,7 @@ ol.sv-mp-steps {
   background: var(--sv-rule);
   cursor: grab;
   will-change: transform;
-  transition: width 180ms var(--sv-lp-pop), right 180ms var(--sv-lp-pop), background 220ms var(--sv-ease);
+  transition: width 160ms var(--sv-lp-pop), right 160ms var(--sv-lp-pop), background 200ms var(--sv-ease);
 }
 .sv-lp-view:hover .sv-lp-thumb,
 .sv-lp-view.moving .sv-lp-thumb { background: var(--sv-ink-faint); }
@@ -1757,15 +1730,15 @@ ol.sv-mp-steps {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--sv-ink-dim);
-  animation: sv-lp-in 320ms var(--sv-lp-glide) both;
+  animation: sv-lp-in 280ms var(--sv-lp-glide) both;
 }
 
 @keyframes sv-lp-in {
-  from { opacity: 0; transform: translateY(7px); filter: blur(2px); }
-  to { opacity: 1; transform: none; filter: none; }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes sv-lp-chip-in {
-  from { opacity: 0; transform: translateY(-4px) scale(0.94); }
+  from { opacity: 0; transform: translateY(-3px) scale(0.96); }
   to { opacity: 1; transform: none; }
 }
 @keyframes sv-lp-pop-in {

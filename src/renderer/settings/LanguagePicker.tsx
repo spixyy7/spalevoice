@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Languages, Lock, Search, X } from 'lucide-react';
+import { Lock, Search, X } from 'lucide-react';
 import { t, type UiLang } from '../../shared/i18n';
 import {
   AUTO, codesOf, effectiveLang, englishLangName, foldForSearch, isKnownLang, langEndonym, langName,
@@ -18,17 +18,23 @@ import {
 // at the edge of the window — and a search field at the top finds a language
 // by its name here, by its own name (Deutsch, 日本語) or by its code.
 //
-// Motion, all of it finite: the rows arrive in a short cascade, the inverted
-// pill that marks the choice glides to a new one instead of jumping, the
-// tick draws itself, the edges of the list fade only while there is more
-// beyond them, and the scrollbar shows itself only while it is being used.
+// Motion, all of it finite: the rows arrive in a short cascade, the pill that
+// marks the choice glides to a new one instead of jumping, the tick draws
+// itself, the edges of the list fade only while there is more beyond them,
+// and the scrollbar brightens while it is being used.
+//
+// Legibility over decoration (1.15.30): every row is one line of full-ink
+// text at 28px, the language's own name beside it in the readable dim ink,
+// no code badges, and the chosen row is a soft tint with a tick rather than a
+// solid white block — the text on it is never inverted, so it is never
+// hard to read while the pill is moving.
 
 /** First in the list, in this order, when the model hears them: the three
  *  languages SpaleVoice was made for. */
 const COMMON = ['sr', 'en', 'zh'];
 
 /** How many rows the arrival cascade staggers before the rest come at once. */
-const STAGGER_ROWS = 14;
+const STAGGER_ROWS = 10;
 
 interface Item { code: string; name: string; endonym: string; hay: string }
 type Entry = { kind: 'option'; code: string; item: Item | null } | { kind: 'group'; id: string; label: string };
@@ -286,7 +292,6 @@ export const LanguagePicker: React.FC<{
         </div>
         <div className="sv-lp-lone" role="listbox" aria-label={t(lang, 'settings.dictation.list')}>
           <div className="sv-lp-row on fixed" role="option" aria-selected="true">
-            <span className="sv-lp-code" aria-hidden="true">{code}</span>
             <span className="sv-lp-text">
               <span className="sv-lp-name">{langName(lang, code)}</span>
               <span className="sv-lp-endo">{own && own !== langName(lang, code) ? own : t(lang, 'settings.dictation.single.sub')}</span>
@@ -364,9 +369,6 @@ export const LanguagePicker: React.FC<{
                     style={style}
                     onClick={() => choose(e.code)}
                   >
-                    {isAuto
-                      ? <span className="sv-lp-code icon" aria-hidden="true"><Languages size={13} /></span>
-                      : <span className="sv-lp-code" aria-hidden="true">{e.code}</span>}
                     <span className="sv-lp-text">
                       <span className="sv-lp-name">{isAuto ? autoLabel : e.item?.name}</span>
                       <span className="sv-lp-endo">{isAuto ? t(lang, 'settings.dictation.auto.sub') : e.item?.endonym}</span>
