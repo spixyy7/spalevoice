@@ -1460,7 +1460,16 @@ export const SettingsApp: React.FC = () => {
               </div>
             );
           })()}
-          <SwitchRow label={t(uiLang, 'settings.punctuation.label')} desc={t(uiLang, 'settings.punctuation.desc')} checked={s.autoPunctuation} onChange={(v) => void patch({ autoPunctuation: v })} />
+          {/* Shown as "No punctuation", so on means the marks go; the setting
+              underneath is still `autoPunctuation` (true = keep them), so every
+              saved config keeps meaning what it meant. */}
+          <SwitchRow
+            label={t(uiLang, 'settings.punctuation.label')}
+            desc={t(uiLang, 'settings.punctuation.desc')}
+            keywords="punctuation comma period full stop question mark quotes interpunkcija zarez tacka upitnik navodnici 标点 逗号 句号 问号"
+            checked={!s.autoPunctuation}
+            onChange={(v) => void patch({ autoPunctuation: !v })}
+          />
           <SwitchRow label={t(uiLang, 'settings.enter.label')} desc={t(uiLang, 'settings.enter.desc')} checked={s.pressEnterAfter} onChange={(v) => void patch({ pressEnterAfter: v })} />
           <SwitchRow label={t(uiLang, 'settings.space.label')} desc={t(uiLang, 'settings.space.desc')} checked={s.addSpaceAfter} onChange={(v) => void patch({ addSpaceAfter: v })} />
           <SwitchRow label={t(uiLang, 'settings.notify.label')} desc={t(uiLang, 'settings.notify.desc')} checked={s.desktopNotification} onChange={(v) => void patch({ desktopNotification: v })} />

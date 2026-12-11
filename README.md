@@ -81,9 +81,10 @@ finds a setting by name.
 - **Text**: type the text in, only copy it, or show it in a popup first. Remove
   filler words: the built-in list (uh, um, hmm, a filler "like", the "..." a model
   writes where you paused) and your own words, added as tags. "I like it" and
-  "looks like rain" stay. Keep or drop punctuation, add a space or press Enter
-  after, a notification per dictation, and the sounds (Minimal, Zen, Bell, Chime
-  or Click, with a volume).
+  "looks like rain" stay. No punctuation: only the words, without commas,
+  periods, question marks, quotes or other marks (numbers such as 3.14 and 10:30
+  stay whole). Add a space or press Enter after, a notification per dictation,
+  and the sounds (Minimal, Zen, Bell, Chime or Click, with a volume).
 - **Models**: models on this computer (download, delete, repair) and cloud models
   with their keys and your own servers.
 - **Shortcuts**: see below.

@@ -512,10 +512,52 @@ fn is_common_punct(c: char) -> bool {
     matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '…')
 }
 
-/// `[.,!?;:…，。！？；：]` — the same, plus the CJK forms, because 'zh' is a
-/// language the app offers and the toggle did nothing for it.
+/// Every mark "No punctuation" takes out wherever it stands: the sentence marks
+/// and their CJK forms (because 'zh' is a language the app offers and the
+/// toggle once did nothing for it), the Spanish opening marks, quotation marks
+/// of every language the app hears („…“, «…», “…”, 「…」), brackets and the long
+/// dashes. The hyphen, the en dash and the curly apostrophe are not here: they
+/// are parts of words and numbers as often as they are punctuation, see
+/// `is_word_mark`.
 fn is_strip_punct(c: char) -> bool {
-    is_common_punct(c) || matches!(c, '，' | '。' | '！' | '？' | '；' | '：')
+    is_common_punct(c)
+        || matches!(
+            c,
+            '，' | '。' | '！' | '？' | '；' | '：' | '、'
+                | '¿' | '¡'
+                | '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '‹' | '›'
+                | '「' | '」' | '『' | '』' | '《' | '》' | '〈' | '〉' | '＂'
+                | '(' | ')' | '[' | ']' | '{' | '}' | '（' | '）' | '【' | '】' | '〔' | '〕'
+                | '—' | '―' | '⸺' | '⸻'
+        )
+}
+
+/// Marks that belong to a word as often as to a sentence. A hyphen or an en
+/// dash touching a letter or digit is part of "e-mail", "-5" or "1990–2000"
+/// and stays; one standing alone between spaces is a dash and goes. A curly
+/// apostrophe inside a word ("don’t") stays; one at a word's edge is a quote
+/// mark ("‘Hi’") and goes. The straight apostrophe is never touched: it is in
+/// "don't" far more often than it is a quote.
+fn is_word_mark(c: char) -> bool {
+    matches!(c, '-' | '‐' | '‑' | '–' | '‘' | '’' | '‚' | '‛')
+}
+
+/// Whether the character at `i` is punctuation "No punctuation" takes out.
+fn strips_at(ch: &[char], i: usize) -> bool {
+    let c = ch[i];
+    if is_strip_punct(c) {
+        return true;
+    }
+    if !is_word_mark(c) {
+        return false;
+    }
+    let before = i.checked_sub(1).map(|k| ch[k]).is_some_and(is_alnum);
+    let after = ch.get(i + 1).copied().is_some_and(is_alnum);
+    if matches!(c, '‘' | '’' | '‚' | '‛') {
+        !(before && after)
+    } else {
+        !(before || after)
+    }
 }
 
 // ─── Tokens ──────────────────────────────────────────────────────────────────
@@ -969,20 +1011,19 @@ fn collapse_repeats(text: &str) -> String {
 /// Strip the punctuation the model produced, for people who want bare words —
 /// without shredding the numbers inside the sentence. "U 10:30 imam sastanak"
 /// is a time, and "3.14" is a number; a full stop between two digits is not the
-/// end of anything. CJK punctuation is included because 'zh' is a language the
-/// app offers and the toggle did nothing for it.
+/// end of anything. Which marks go is `strips_at`.
 fn strip_punctuation(text: &str) -> String {
     let ch: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0usize;
     while i < ch.len() {
-        if !is_strip_punct(ch[i]) {
+        if !strips_at(&ch, i) {
             out.push(ch[i]);
             i += 1;
             continue;
         }
         let start = i;
-        while i < ch.len() && is_strip_punct(ch[i]) {
+        while i < ch.len() && strips_at(&ch, i) {
             i += 1;
         }
         // `text[offset - 1]` at offset 0 is `undefined` in JavaScript, and so is
@@ -2026,6 +2067,32 @@ mod tests {
     #[test]
     fn the_punctuation_strip_reaches_chinese_punctuation_too() {
         assert_eq!(p("我觉得可以，真的。", bare("zh")), "我觉得可以 真的");
+        assert_eq!(p("「好」、对吧？", bare("zh")), "好 对吧");
+    }
+
+    #[test]
+    fn no_punctuation_takes_out_every_mark_not_only_commas_and_full_stops() {
+        assert_eq!(p("Really? Yes! Wait; no: maybe...", bare("en")), "Really Yes Wait no maybe");
+        assert_eq!(p("He said \"hello\" (twice) — then left.", bare("en")), "He said hello twice then left");
+        assert_eq!(p("Rekao je „dobro“ i otišao.", bare("sr")), "Rekao je dobro i otišao");
+        assert_eq!(p("«Bonjour», dit-il.", bare("fr")), "Bonjour dit-il");
+        assert_eq!(p("¿Qué tal? ¡Bien!", bare("es")), "Qué tal Bien");
+        assert_eq!(p("She said ‘fine’ - and went [home].", bare("en")), "She said fine and went home");
+        assert_eq!(p("“Quoted.”", bare("en")), "Quoted");
+    }
+
+    #[test]
+    fn no_punctuation_keeps_the_marks_that_are_part_of_a_word_or_number() {
+        assert_eq!(p("Don't send the e-mail.", bare("en")), "Don't send the e-mail");
+        assert_eq!(p("I don’t know.", bare("en")), "I don’t know");
+        assert_eq!(p("It was -5 degrees.", bare("en")), "It was -5 degrees");
+        assert_eq!(p("From 1990–2000, mostly.", bare("en")), "From 1990–2000 mostly");
+        assert_eq!(p("Well-known, isn't it?", bare("en")), "Well-known isn't it");
+    }
+
+    #[test]
+    fn keeping_punctuation_leaves_every_mark_alone() {
+        assert_eq!(p("He said \"hello\" (twice) — then left?", off("en")), "He said \"hello\" (twice) — then left?");
     }
 
     // ── What the port itself could get wrong ────────────────────────────────
