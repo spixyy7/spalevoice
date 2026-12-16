@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,10 @@ use tauri::{AppHandle, Manager};
 
 /// A conversation is kept open this long after the last request, so that
 /// "and now divide it by nine" still knows what "it" is.
-const IDLE: Duration = Duration::from_secs(300);
+const IDLE: Duration = Duration::from_secs(120);
+
+/// The id of our own question, whether the AI may go to another app.
+const GOING: &str = "going";
 
 /// Where a wrong step is hardest to take back, or where the window is full of
 /// secrets. The list is the person's to change; this is what it starts as.
@@ -62,6 +66,20 @@ fn lists(s: &Value, key: &str, exe: &str) -> bool {
         .is_some_and(|l| l.iter().filter_map(Value::as_str).any(|a| same_app(a, exe)))
 }
 
+/// May the AI leave the app it was started in?
+fn may_go(s: &Value) -> bool {
+    s.get("agentSwitch").and_then(Value::as_bool) == Some(true)
+}
+
+/// The name of this program. Its own windows, with the limits in them, are
+/// nothing the AI is ever sent to.
+fn own() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
 /// May the AI see this program at all? The never-list wins over the other one.
 pub fn allowed(s: &Value, exe: &str) -> Result<(), &'static str> {
     if exe.is_empty() {
@@ -90,8 +108,15 @@ fn ai_of(s: &Value) -> String {
 pub fn setup_of(s: &Value, exe: &str) -> Value {
     let on = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(true);
     let kind = |k: &str| if text(s, k) == "ask" { "ask" } else { "never" };
+    let names = |k: &str| s.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
     json!({
         "app": exe,
+        "effort": text(s, "agentEffort"),
+        // The whole screen, without the programs that are kept from it.
+        "whole": text(s, "agentSight") == "screen",
+        "never": names("agentBlockedApps"),
+        "only": if text(s, "agentAppsMode") == "listed" { names("agentApps") } else { Value::Null },
+        "switch": may_go(s),
         "ai": ai_of(s),
         "model": if text(s, "agentAi") == "claude" { text(s, "agentModel") } else { "" },
         "language": match text(s, "uiLanguage") {
@@ -190,6 +215,9 @@ struct State {
     /// The AI is working on a request.
     busy: bool,
     questions: VecDeque<Question>,
+    /// Whoever waits for the answer to our own question, whether the AI may go
+    /// to another app. Dropped with the request, which is a no.
+    going: Option<Sender<bool>>,
     /// What the pill shows; "" while there is none. "starting" is a pill that
     /// is being opened and shows nothing yet: the microphone is not live, and
     /// it must not look as if it were.
@@ -217,9 +245,24 @@ impl State {
     fn settle(&mut self, phase: &'static str, reply: &str, why: &str) {
         self.busy = false;
         self.questions.clear();
+        self.going = None;
         self.phase = phase;
         self.reply = reply.into();
         self.why = why.into();
+    }
+
+    /// The microphone went on or off for a request. Answers whether there is
+    /// something new to show. On a busy computer "on" can arrive seconds late,
+    /// when the request is spoken, sent and being worked on: it counts only
+    /// while the recording is still about to start.
+    fn microphone(&mut self, on: bool) -> bool {
+        match (on, self.phase) {
+            (true, "starting") => self.settle("listening", "", ""),
+            // The last words are still being recognised.
+            (false, "listening") => self.phase = "thinking",
+            _ => return false,
+        }
+        true
     }
 
     /// One line from the helper. Answers whether there is something new to show.
@@ -285,11 +328,19 @@ fn state() -> &'static Mutex<State> {
     S.get_or_init(|| Mutex::new(State::default()))
 }
 
+/// May a session start here? Without an app it can, when the AI may go to one.
+fn fits(s: &Value, exe: &str) -> Result<(), &'static str> {
+    if exe.is_empty() && may_go(s) {
+        return Ok(());
+    }
+    allowed(s, exe)
+}
+
 /// A session for this app under the settings as they are now: the one that is
 /// open when it fits, a new one otherwise.
 fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     let s = crate::config::settings();
-    allowed(&s, &st.target)?;
+    fits(&s, &st.target)?;
     let setup = setup_of(&s, &st.target);
     if st.live.as_ref().is_some_and(|l| l.setup == setup) {
         return Ok(());
@@ -353,6 +404,12 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
         if st.live.as_ref().map(|l| l.gen) != Some(gen) {
             return; // a session that has been replaced has nothing more to say
         }
+        if e.get("event").and_then(Value::as_str) == Some("app") && st.busy {
+            let part = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let (a, id, name, heard) = (app.clone(), part("id"), part("name"), st.heard.clone());
+            // Finding, asking and opening all take their time.
+            std::thread::spawn(move || go(&a, gen, &id, &name, &heard));
+        }
         st.take(e)
     };
     crate::logline(&format!(
@@ -364,6 +421,109 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
     if show {
         plate(app);
     }
+}
+
+// ─── To another app ──────────────────────────────────────────────────────────
+
+/// The AI asks to go to an app. It may when the lists allow it and the person
+/// named the app themselves; when they did not, they are asked, because then
+/// it is the AI's idea, or that of something it read on the screen.
+fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
+    let s = crate::config::settings();
+    let mut reply = json!({ "do": "app", "id": id, "ok": false });
+    let open = || json!(crate::agent_apps::open_names(|f| enterable(&s, f).is_ok()));
+    let from = state().lock().unwrap().target.clone();
+    match may_go(&s).then(|| crate::agent_apps::find(wanted)).flatten() {
+        None => {
+            reply["why"] = json!("none");
+            reply["open"] = open();
+        }
+        Some(found) => match enter(app, gen, &s, &found, heard, &from) {
+            Ok((exe, front)) => {
+                // Here already, so it may have meant another one.
+                if same_app(&exe, &from) {
+                    reply["open"] = open();
+                }
+                reply["ok"] = json!(true);
+                reply["app"] = json!(exe);
+                reply["front"] = json!(front);
+            }
+            Err(why) => reply["why"] = json!(why),
+        },
+    }
+    let mut st = state().lock().unwrap();
+    if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
+        return; // stopped in the meantime
+    }
+    if reply["ok"] == json!(true) {
+        st.target = reply["app"].as_str().unwrap_or("").to_string();
+    }
+    crate::logline(&match reply["why"].as_str() {
+        Some(why) => format!("[agent] session {gen} did not change apps ({why})"),
+        None => format!("[agent] session {gen} goes to {}", st.target),
+    });
+    let target = st.target.clone();
+    if let Some(l) = st.live.as_mut() {
+        l.setup["app"] = json!(target);
+        l.tell(reply);
+    }
+}
+
+/// No name the app goes by may be on the never-list. For the other list the
+/// program counts, because a window can be called anything.
+fn enterable(s: &Value, found: &crate::agent_apps::Found) -> Result<(), &'static str> {
+    let names = || found.exe.iter().chain(&found.names);
+    if names().any(|n| same_app(n, &own()) || allowed(s, n) == Err("blocked")) {
+        return Err("blocked");
+    }
+    match &found.exe {
+        Some(exe) => allowed(s, exe),
+        None => allowed(s, &found.names[0]),
+    }
+}
+
+fn enter(
+    app: &AppHandle,
+    gen: u64,
+    s: &Value,
+    found: &crate::agent_apps::Found,
+    heard: &str,
+    from: &str,
+) -> Result<(String, bool), &'static str> {
+    enterable(s, found)?;
+    let here = found.hwnd.is_some() && found.exe.as_deref().is_some_and(|e| same_app(e, from));
+    if !here && !crate::agent_apps::named(heard, &found.names) {
+        let (tell, answer) = channel();
+        {
+            let mut st = state().lock().unwrap();
+            if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
+                return Err("stopped");
+            }
+            st.going = Some(tell);
+            st.questions.push_back(Question {
+                id: GOING.into(),
+                what: format!("go to \"{}\"", found.names[0]),
+                seconds: 60,
+            });
+            st.phase = "working";
+        }
+        plate(app);
+        if answer.recv_timeout(Duration::from_secs(60)) != Ok(true) {
+            let mut st = state().lock().unwrap();
+            st.questions.retain(|q| q.id != GOING);
+            drop(st);
+            plate(app);
+            return Err("no");
+        }
+    }
+    let here = match found.hwnd {
+        Some(_) => found.clone(),
+        None => crate::agent_apps::launch(found).ok_or("none")?,
+    };
+    // What opened can be another program than the Start menu let on.
+    enterable(s, &here)?;
+    let (Some(hwnd), Some(exe)) = (here.hwnd, here.exe) else { return Err("none") };
+    Ok((exe, crate::agent_apps::bring_to_front(hwnd)))
 }
 
 // ─── From the key to the request ─────────────────────────────────────────────
@@ -383,8 +543,11 @@ pub fn prepare(app: &AppHandle) -> bool {
         st.settle("starting", "", "");
         st.said.clear();
         st.heard.clear();
-        st.target = exe;
-        match allowed(&crate::config::settings(), &st.target) {
+        let s = crate::config::settings();
+        // An app that is kept from the AI is not shared with it, but a request
+        // to go to another one can still be spoken there.
+        st.target = if may_go(&s) && allowed(&s, &exe).is_err() { String::new() } else { exe };
+        match fits(&s, &st.target) {
             Ok(()) => None,
             Err(why) => {
                 st.settle("note", "", why);
@@ -441,12 +604,8 @@ pub fn forget(app: &AppHandle) {
 /// The microphone is live for a request, or is not any more.
 pub fn listening(app: &AppHandle, on: bool) {
     {
-        let mut st = state().lock().unwrap();
-        match (on, st.phase) {
-            (true, _) => st.settle("listening", "", ""),
-            // The last words are still being recognised.
-            (false, "listening") => st.phase = "thinking",
-            _ => return,
+        if !state().lock().unwrap().microphone(on) {
+            return;
         }
     }
     plate(app);
@@ -530,7 +689,11 @@ pub fn answer(app: &AppHandle, id: &str, yes: bool) {
             return;
         }
         st.questions.pop_front();
-        if let Some(l) = st.live.as_mut() {
+        if id == GOING {
+            if let Some(waiting) = st.going.take() {
+                let _ = waiting.send(yes);
+            }
+        } else if let Some(l) = st.live.as_mut() {
             l.tell(json!({ "do": "answer", "id": id, "yes": yes }));
         }
     }
@@ -545,7 +708,7 @@ pub fn settings_changed(app: &AppHandle) {
         let mut st = state().lock().unwrap();
         let s = crate::config::settings();
         let fits = enabled_in(&s)
-            && allowed(&s, &st.target).is_ok()
+            && fits(&s, &st.target).is_ok()
             && st.live.as_ref().is_some_and(|l| l.setup == setup_of(&s, &st.target));
         if fits || st.live.is_none() {
             false
@@ -569,6 +732,16 @@ pub fn plate_state() -> Value {
     state().lock().unwrap().plate()
 }
 
+/// The pill's window gets what to show: at every change, and once when it
+/// starts to listen. On a busy computer that is seconds after it was opened,
+/// and a change in between would never reach it.
+pub fn tell_plate(events: &crate::events::Events) {
+    // One at a time, so that the newest state is also the last one sent.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap();
+    events.emit_to(crate::panels::AGENT, "agent:state", plate_state());
+}
+
 fn plate(app: &AppHandle) {
     let now = plate_state();
     if now["phase"] == "" {
@@ -585,7 +758,7 @@ fn plate(app: &AppHandle) {
         crate::logline(&format!("[agent] its window did not open: {e}"));
     }
     if let Some(events) = app.try_state::<std::sync::Arc<crate::events::Events>>() {
-        events.emit_to(crate::panels::AGENT, "agent:state", now);
+        tell_plate(&events);
     }
 }
 
@@ -636,6 +809,11 @@ pub fn check() -> Value {
         .find_map(|l| serde_json::from_str::<Value>(l).ok().filter(Value::is_object))
         // A Freefall from before `talk` prints its usage instead.
         .unwrap_or_else(|| no("old"))
+}
+
+/// The program file behind a window.
+pub fn path_of(hwnd: isize) -> Option<String> {
+    sys::path_of(hwnd)
 }
 
 /// The programs with a window open now, to pick from.
@@ -711,7 +889,7 @@ mod sys {
         pid
     }
 
-    fn exe_of_pid(pid: u32) -> Option<String> {
+    fn path_of_pid(pid: u32) -> Option<String> {
         unsafe {
             let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buf = [0u16; 1024];
@@ -719,19 +897,22 @@ mod sys {
             let named = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
             let _ = CloseHandle(p);
             named.ok()?;
-            let path = String::from_utf16_lossy(&buf[..n as usize]);
-            Some(std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned())
+            Some(String::from_utf16_lossy(&buf[..n as usize]))
         }
+    }
+
+    pub fn exe_of(hwnd: isize) -> Option<String> {
+        Some(std::path::Path::new(&path_of(hwnd)?).file_stem()?.to_string_lossy().into_owned())
     }
 
     /// The program a window belongs to. A Store app's frame belongs to
     /// ApplicationFrameHost, and the app itself is a child of it.
-    pub fn exe_of(hwnd: isize) -> Option<String> {
+    pub fn path_of(hwnd: isize) -> Option<String> {
         let hwnd = HWND(hwnd as *mut _);
         let pid = pid_of(hwnd);
-        let exe = exe_of_pid(pid)?;
-        if !exe.eq_ignore_ascii_case("ApplicationFrameHost") {
-            return Some(exe);
+        let path = path_of_pid(pid)?;
+        if !path.to_lowercase().ends_with("\\applicationframehost.exe") {
+            return Some(path);
         }
         unsafe extern "system" fn look(h: HWND, out: LPARAM) -> BOOL {
             let found = unsafe { &mut *(out.0 as *mut (u32, u32)) };
@@ -747,7 +928,7 @@ mod sys {
             let _ = EnumChildWindows(Some(hwnd), Some(look), LPARAM(&mut found as *mut _ as isize));
         }
         // A frame with no app in it yet is not a program anybody means.
-        if found.1 == 0 { None } else { exe_of_pid(found.1) }
+        if found.1 == 0 { None } else { path_of_pid(found.1) }
     }
 
     pub fn open_apps() -> Vec<String> {
@@ -783,6 +964,9 @@ mod sys {
         }
     }
     pub fn exe_of(_: isize) -> Option<String> {
+        None
+    }
+    pub fn path_of(_: isize) -> Option<String> {
         None
     }
     pub fn middle_of(_: isize) -> Option<(f64, f64)> {
@@ -869,6 +1053,56 @@ mod tests {
         st.take(&json!({ "event": "working" }));
         assert!(st.take(&json!({ "event": "closed", "why": "app" })));
         assert_eq!((st.phase, st.why.as_str()), ("failed", "app"));
+    }
+
+    #[test]
+    fn a_late_word_from_the_microphone_does_not_undo_the_request() {
+        let mut st = State { phase: "starting", ..State::default() };
+        assert!(st.microphone(true) && st.phase == "listening");
+        assert!(st.microphone(false) && st.phase == "thinking");
+        // "On" comes after the request was sent.
+        let mut st = State { phase: "thinking", busy: true, ..State::default() };
+        assert!(!st.microphone(true));
+        assert!(st.busy && st.phase == "thinking");
+        assert!(st.take(&json!({ "event": "done", "text": "Sent." })));
+        assert!(!st.microphone(true) && !st.microphone(false));
+        assert_eq!(st.plate()["phase"], "done");
+    }
+
+    #[test]
+    fn the_whole_screen_and_other_apps_are_what_the_settings_say() {
+        let s = json!({ "agentSight": "screen", "agentSwitch": true, "agentEffort": "high",
+            "agentBlockedApps": ["KeePass"], "agentAppsMode": "any", "agentApps": ["Excel"] });
+        let setup = setup_of(&s, "Excel");
+        assert_eq!(setup["whole"], json!(true));
+        assert_eq!(setup["effort"], json!("high"));
+        assert_eq!(setup["never"], json!(["KeePass"]));
+        assert_eq!(setup["only"], Value::Null);
+        // Nowhere yet is a place to start from only when it may go somewhere.
+        assert_eq!(fits(&s, ""), Ok(()));
+        let s = json!({ "agentAppsMode": "listed", "agentApps": ["Excel"] });
+        assert_eq!(fits(&s, ""), Err("no-app"));
+        assert_eq!(setup_of(&s, "Excel")["only"], json!(["Excel"]));
+        assert_eq!(setup_of(&s, "Excel")["whole"], json!(false));
+        assert_eq!(setup_of(&s, "Excel")["switch"], json!(false));
+    }
+
+    #[test]
+    fn no_name_of_an_app_gets_it_past_the_lists() {
+        let app = |exe: Option<&str>, names: &[&str]| crate::agent_apps::Found {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            exe: exe.map(str::to_string),
+            hwnd: None,
+            id: Some("x".into()),
+        };
+        let s = json!({ "agentBlockedApps": ["KeePass", "1Password"], "agentAppsMode": "any" });
+        assert_eq!(enterable(&s, &app(Some("Excel"), &["Microsoft Excel"])), Ok(()));
+        assert_eq!(enterable(&s, &app(Some("keepass"), &["My safe"])), Err("blocked"));
+        assert_eq!(enterable(&s, &app(None, &["1Password"])), Err("blocked"));
+        assert_eq!(enterable(&s, &app(Some(&own()), &["SpaleVoice"])), Err("blocked"));
+        let s = json!({ "agentBlockedApps": [], "agentAppsMode": "listed", "agentApps": ["EXCEL.exe"] });
+        assert_eq!(enterable(&s, &app(Some("excel"), &["Microsoft Excel"])), Ok(()));
+        assert_eq!(enterable(&s, &app(Some("chrome"), &["Google Chrome"])), Err("unlisted"));
     }
 
     #[cfg(windows)]

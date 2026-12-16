@@ -100,6 +100,9 @@ pub fn events_subscribe(
     let label = window.label().to_string();
     events.subscribe(label.clone(), channel);
     crate::logline(&format!("[bridge] {label} subscribed ({} live)", events.len()));
+    if label == crate::panels::AGENT {
+        crate::agent::tell_plate(&events);
+    }
 }
 
 /// Every call the renderer makes, through one door.

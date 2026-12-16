@@ -387,10 +387,16 @@ export interface UserSettings {
   agentAi: 'claude' | 'chatgpt' | 'other';
   /** Claude's model. */
   agentModel: 'haiku' | 'sonnet' | 'opus';
+  /** How long the AI thinks; '' leaves it to the AI. */
+  agentEffort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   /** `maker:model`, when `agentAi` is `other`. */
   agentProvider: string;
   /** Where Freefall is, when it is not where a terminal finds it. */
   agentCommand: string;
+  /** Only the app it is in, or everything on the screen around it. */
+  agentSight: 'app' | 'screen';
+  /** May it go to another app, or open one? */
+  agentSwitch: boolean;
   agentAppsMode: 'any' | 'listed';
   agentApps: string[];
   agentBlockedApps: string[];

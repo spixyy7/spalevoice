@@ -30,6 +30,7 @@
 //! makes this port testable against the real thing.
 
 mod agent;
+mod agent_apps;
 mod boot;
 mod bridge;
 mod bubble;

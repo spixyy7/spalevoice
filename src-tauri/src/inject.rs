@@ -626,6 +626,11 @@ pub enum ControlKey {
     Backspace,
 }
 
+/// Bring this window to the front, restored when it was minimised.
+pub fn focus_window(hwnd: isize) -> bool {
+    sys::focus(hwnd)
+}
+
 /// Is the foreground window covering an entire display (a fullscreen app or
 /// game)? Used by the optional "pause when fullscreen" setting. Conservative and
 /// fully defensive — false on any uncertainty, and our own windows are never

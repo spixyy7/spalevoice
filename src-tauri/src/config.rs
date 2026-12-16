@@ -143,8 +143,11 @@ pub fn default_settings() -> Value {
         "agentEnabled": false,
         "agentAi": "claude",
         "agentModel": "sonnet",
+        "agentEffort": "",
         "agentProvider": "",
         "agentCommand": "",
+        "agentSight": "app",
+        "agentSwitch": true,
         "agentAppsMode": "any",
         "agentApps": [],
         "agentBlockedApps": crate::agent::BLOCKED_AT_FIRST,
@@ -893,6 +896,8 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
     for (key, words, otherwise) in [
         ("agentAi", &["claude", "chatgpt", "other"][..], "claude"),
         ("agentModel", &["haiku", "sonnet", "opus"], "sonnet"),
+        ("agentEffort", &["", "low", "medium", "high", "xhigh", "max"], ""),
+        ("agentSight", &["app", "screen"], "app"),
         ("agentAppsMode", &["any", "listed"], "listed"),
         ("agentSend", &["ask", "never"], "never"),
         ("agentDelete", &["ask", "never"], "never"),
@@ -903,7 +908,7 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
             merged.insert(key.into(), json!(otherwise));
         }
     }
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll"] {
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
@@ -2367,6 +2372,7 @@ mod profile_tests {
     fn a_damaged_ai_control_setting_falls_to_the_careful_side() {
         let s = migrate(&json!({
             "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
+            "agentSight": "everything", "agentSwitch": "on", "agentEffort": "most",
             "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600,
             "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
         }));
@@ -2374,6 +2380,9 @@ mod profile_tests {
         assert_eq!(s["agentAppsMode"], json!("listed"));
         assert_eq!(s["agentSend"], json!("never"));
         assert_eq!(s["agentDelete"], json!("never"));
+        assert_eq!(s["agentSight"], json!("app"));
+        assert_eq!(s["agentSwitch"], json!(false));
+        assert_eq!(s["agentEffort"], json!(""));
         assert_eq!(s["agentPictures"], json!(false));
         assert_eq!(s["agentType"], json!(false));
         assert_eq!(s["agentMaxMinutes"], json!(2));

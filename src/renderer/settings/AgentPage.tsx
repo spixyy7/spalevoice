@@ -109,6 +109,15 @@ const Field: React.FC<{ value: string; placeholder: string; label: string; onSav
   );
 };
 
+type Effort = UserSettings['agentEffort'];
+
+/** How much each AI can be told to think. Not all of them know every step. */
+const EFFORTS: Record<UserSettings['agentAi'], Effort[]> = {
+  claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'],
+  chatgpt: ['', 'low', 'medium', 'high', 'xhigh'],
+  other: ['', 'low', 'medium', 'high'],
+};
+
 /** The codes the host and Freefall answer a check with, and the one for all
  *  the others. */
 const CHECK_CODES = [
@@ -145,6 +154,9 @@ export const AgentPage: React.FC<{
   const checkLine = !check ? '' : check.ok
     ? t(lang, `agent.check.ok.${s.agentAi}`)
     : t(lang, `agent.check.${CHECK_CODES.includes(check.why ?? '') ? check.why : 'failed'}`);
+  const efforts = EFFORTS[s.agentAi];
+  // Chosen for another AI that goes further: this one's furthest is what it gets.
+  const effort = efforts.includes(s.agentEffort) ? s.agentEffort : efforts[efforts.length - 1];
   const askOrNever = [
     { value: 'ask' as const, label: t(lang, 'agent.ask') },
     { value: 'never' as const, label: t(lang, 'agent.never') },
@@ -191,6 +203,13 @@ export const AgentPage: React.FC<{
             <Field value={s.agentProvider} placeholder="gemini:gemini-3-flash" label={t(lang, 'agent.ai.other')} onSave={(v) => void patch({ agentProvider: v })} />
           )}
         </Row>
+        <Row label={t(lang, 'agent.effort.label')} desc={t(lang, `agent.effort.desc.${effort ? 'set' : s.agentAi}`)} stacked keywords="thinking effort reasoning">
+          <Segmented
+            value={effort}
+            options={efforts.map((e) => ({ value: e, label: t(lang, `agent.effort.${e || 'auto'}`) }))}
+            onChange={(v) => void patch({ agentEffort: v })}
+          />
+        </Row>
         <Row label={t(lang, 'agent.check.label')} desc={t(lang, 'agent.check.desc')} stacked>
           <div className="sv-check">
             <button type="button" className="sv-btn" disabled={checking} onClick={() => void runCheck()}>
@@ -210,6 +229,17 @@ export const AgentPage: React.FC<{
       </Section>
 
       <Section label={t(lang, 'agent.sees')} keywords={t(lang, 'agent.keywords')}>
+        <Row label={t(lang, 'agent.sight.label')} desc={t(lang, `agent.sight.desc.${s.agentSight}`)} stacked keywords="whole entire full screen one app window">
+          <Segmented
+            value={s.agentSight}
+            options={[
+              { value: 'app', label: t(lang, 'agent.sight.app') },
+              { value: 'screen', label: t(lang, 'agent.sight.screen') },
+            ]}
+            // The screen is only there as a picture.
+            onChange={(v) => void patch(v === 'screen' ? { agentSight: v, agentPictures: true } : { agentSight: v })}
+          />
+        </Row>
         <Row label={t(lang, 'agent.apps.label')} desc={t(lang, 'agent.apps.desc')} stacked>
           <Segmented
             value={s.agentAppsMode}
@@ -230,11 +260,12 @@ export const AgentPage: React.FC<{
           label={t(lang, 'agent.pictures.label')}
           desc={t(lang, 'agent.pictures.desc')}
           checked={s.agentPictures}
-          onChange={(v) => void patch({ agentPictures: v })}
+          onChange={(v) => void patch(v ? { agentPictures: v } : { agentPictures: v, agentSight: 'app' })}
         />
       </Section>
 
       <Section label={t(lang, 'agent.does')} keywords={t(lang, 'agent.keywords')}>
+        <SwitchRow label={t(lang, 'agent.switch.label')} desc={t(lang, 'agent.switch.desc')} checked={s.agentSwitch} onChange={(v) => void patch({ agentSwitch: v })} />
         <SwitchRow label={t(lang, 'agent.press.label')} desc={t(lang, 'agent.press.desc')} checked={s.agentPress} onChange={(v) => void patch({ agentPress: v })} />
         <SwitchRow label={t(lang, 'agent.type.label')} desc={t(lang, 'agent.type.desc')} checked={s.agentType} onChange={(v) => void patch({ agentType: v })} />
         <SwitchRow label={t(lang, 'agent.keys.label')} desc={t(lang, 'agent.keys.desc')} checked={s.agentKeys} onChange={(v) => void patch({ agentKeys: v })} />

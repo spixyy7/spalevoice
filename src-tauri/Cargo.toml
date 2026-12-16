@@ -1,6 +1,6 @@
 [package]
 name = "spalevoice-shell"
-version = "1.16.0"
+version = "1.17.0"
 edition = "2021"
 license = "MIT"
 
@@ -74,6 +74,13 @@ windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     # AI control: the helper and everything it starts, in one job that ends with us.
     "Win32_System_JobObjects",
+    # AI control: what the Start menu lists, to open an app by its name.
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     # The clipboard, saved and restored around every paste.
     "Win32_System_DataExchange",
     "Win32_System_Memory",

@@ -91,7 +91,7 @@ finds a setting by name.
 - **Bubble**: the small floating button that shows what is happening. Size,
   screen, position, always on top, fade when idle.
 - **AI control** (a test, off by default): say what you want done and an AI does
-  it in the app in front. See below.
+  it, in the app in front or in another one you name. See below.
 - **History**: what you dictated, kept on this computer only, one line per entry
   (click to open it). Can be turned off.
 - **App**: interface language (English, Serbian, Chinese), theme, start at login,
@@ -123,9 +123,9 @@ shortcuts, added with **Add shortcut**, and any of them works.
 ### AI control (test)
 
 Off until you switch it on in Settings → AI control. Then press **Ctrl+Alt+J** in
-an app, say what you want done, and press it again. An AI does it in that app and
-answers in a sentence. A pill at the top middle of the screen shows what is going
-on: listening, thinking, working, a question with **No** and **Allow** and the
+an app, say what you want done, and press it again. An AI does it in that app, or
+goes to the one you name, and answers in a sentence. A pill at the top middle of
+the screen shows what is going on: listening, thinking, working, a question with **No** and **Allow** and the
 seconds left to answer (silence is a no), and the reply. Its square stops
 everything, and so does **Esc** pressed twice.
 
@@ -137,10 +137,20 @@ only with a build that has it. **Check** on the page says what is missing.
 - **Which AI**: Claude (through Claude Code, on the plan you are signed in with),
   ChatGPT (through Codex, the same way), or any other that Freefall knows, with
   its key kept in Freefall.
-- **Where**: any app in front, or only the ones you list. The **never** list wins
-  over everything and starts with password managers and terminals.
-- **What it sees**: pictures of the app and its controls, or only the controls.
-  Never the rest of the screen.
+- **Thinking effort**: how long the AI thinks, from *Low* to *Max*, or *Auto*.
+  More helps with harder requests; it is slower and uses more of your plan. Max is
+  Claude's alone, and not every other AI has such a setting.
+- **How much of the screen**: *One app* shows it only the app it is in. *Whole
+  screen* shows it everything on the screen that app is on, other windows and
+  notifications included. Either way it presses and types in one app at a time.
+- **Which apps**: any app, or only the ones you list. The **never** list wins over
+  everything and starts with password managers and terminals. What these lists
+  keep out is black in the picture of the whole screen too.
+- **Pictures**: off, it gets only the names and contents of the controls of the app
+  it is in. The whole screen needs them on.
+- **Go to other apps**: "open the calculator", "go to Chrome". It brings the app to
+  the front or opens it from the Start menu. When it wants to go to one you did not
+  name, the pill asks you first.
 - **What it may do**: press, type, use keys and scroll, each on its own switch.
 - **Risky steps**: sending, deleting and paying are each *Ask me* or *Never*.
   Paying starts as *Never*. Passwords and signing in are always left to you.
@@ -219,10 +229,13 @@ ours. What it sends, it sends only to the places below.
   downloaded exists, and fetches it if so.
 - **AI control**, when you switch it on and only after its own shortcut: your words
   are recognised the same way as dictation, and then go to the AI you picked
-  there, together with what the app you are in shows: the names and contents of its
-  controls and, unless you switch pictures off, pictures of it. No other app and no
-  other part of the screen is included. The request and the reply are not put in
-  History, and the log has only their length and the name of the app.
+  there, together with what the app it works in shows: the names and contents of its
+  controls and, unless you switch pictures off, pictures of it. With *One app*
+  nothing else on the screen is included. With *Whole screen* the pictures hold
+  everything on that screen, without the apps your lists keep out. When it asks for
+  an app that is not found, or for the one it is in already, it gets the names of
+  the open apps it may use. The request and the reply are not put in History, and
+  the log has only their length and the names of the apps it was in.
 - The search for models already on your computer only reads your drives. Nothing
   about them is sent.
 - Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer, each saved
@@ -251,7 +264,7 @@ shortcut / bubble / tray ──► shell (Rust) ──► hidden engine window (
   the installer.
 - `src-tauri/src/agent.rs` is AI control: it starts `freefall talk` for the app in
   front, hands it the request and the limits, and ends it with everything it
-  started.
+  started. `agent_apps.rs` finds, opens and brings forward the app it is sent to.
 - `src/renderer/` is the interface in React: the engine (microphone, voice
   detection, noise suppression), the bubble, Settings, the first-run setup, the
   launch splash, the popup and AI control's pill. Each window is the same bundle with a different

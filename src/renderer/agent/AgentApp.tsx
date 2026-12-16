@@ -24,7 +24,7 @@ const STAYS_MS: Partial<Record<AgentPlate['phase'], number>> = {
 
 const WHY_CODES = [
   'time', 'app', 'client', 'brain', 'ai', 'missing', 'no-claude', 'no-app', 'blocked', 'unlisted',
-  'error', 'hearing', 'nothing',
+  'error', 'hearing', 'nothing', 'go-none', 'go-blocked', 'go-unlisted', 'go-no',
 ];
 
 /** `press button "Send"` in the person's language. What the button says stays
@@ -36,6 +36,8 @@ export function stepInWords(lang: UiLang, what: string): string {
   if (m) return t(lang, 'agent.step.typein', { text: m[1], name: m[2] });
   m = /^type "([\s\S]*)"$/.exec(what);
   if (m) return t(lang, 'agent.step.type', { text: m[1] });
+  m = /^go to "([\s\S]*)"$/.exec(what);
+  if (m) return t(lang, 'agent.step.go', { name: m[1] });
   m = /^press ([\w+]+)$/.exec(what);
   if (m) return t(lang, 'agent.step.key', { key: m[1] });
   return what;

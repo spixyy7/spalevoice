@@ -61,7 +61,7 @@ const MOCK = `
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
     hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'],
     agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentProvider: '', agentCommand: '',
-    agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
+    agentEffort: '', agentSight: 'app', agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
     agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentMaxMinutes: 2,
     hotkeyProfiles: [{ id: 'p1', name: '', hotkeys: {} }], hotkeyProfileId: 'p1',
@@ -71,6 +71,10 @@ const MOCK = `
   };
   const qs = new URLSearchParams(location.search);
   // ?hotkeys=several — actions with more than one shortcut each.
+  // ?sight=screen&effort=high&ai=chatgpt — AI control's choices.
+  if (qs.get('sight')) settings.agentSight = qs.get('sight');
+  if (qs.get('effort')) settings.agentEffort = qs.get('effort');
+  if (qs.get('ai')) settings.agentAi = qs.get('ai');
   if (qs.get('hotkeys') === 'several') {
     settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
     settings.hotkeyCancel = ['Escape', 'Mouse5'];
