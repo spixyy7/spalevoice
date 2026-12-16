@@ -420,6 +420,8 @@ export interface UserSettings {
   agentCommand: string;
   /** Only the app it is in, or everything on the screen around it. */
   agentSight: 'app' | 'screen';
+  /** Windows' orange frame around what the AI is looking at. */
+  agentFrame: boolean;
   /** May it go to another app, or open one? */
   agentSwitch: boolean;
   agentAppsMode: 'any' | 'listed';

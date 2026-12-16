@@ -163,6 +163,8 @@ only with a build that has it. **Check** on the page says what is missing.
   keep out is black in the picture of the whole screen too.
 - **Pictures**: off, it gets only the names and contents of the controls of the app
   it is in. The whole screen needs them on.
+- **Orange frame**: the one Windows draws around what is being captured. Off unless
+  you want to see it; Windows 10 always draws it.
 - **Go to other apps**: "open the calculator", "go to Chrome". It brings the app to
   the front or opens it from the Start menu. When it wants to go to one you did not
   name, the pill asks you first.

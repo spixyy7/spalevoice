@@ -151,6 +151,7 @@ pub fn default_settings() -> Value {
         "agentProvider": "",
         "agentCommand": "",
         "agentSight": "app",
+        "agentFrame": false,
         "agentSwitch": true,
         "agentAppsMode": "any",
         "agentApps": [],
@@ -925,7 +926,7 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
             merged.insert(key.into(), json!(otherwise));
         }
     }
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk"] {
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
@@ -2399,7 +2400,7 @@ mod profile_tests {
         let s = migrate(&json!({
             "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
             "agentSight": "everything", "agentSwitch": "on", "agentEffort": "most",
-            "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600, "agentTalk": "yes", "agentPause": 0,
+            "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600, "agentTalk": "yes", "agentPause": 0, "agentFrame": "yes",
             "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
         }));
         assert_eq!(s["agentEnabled"], json!(false));
@@ -2413,6 +2414,7 @@ mod profile_tests {
         assert_eq!(s["agentType"], json!(false));
         assert_eq!(s["agentMaxMinutes"], json!(2));
         assert_eq!(s["agentTalk"], json!(false));
+        assert_eq!(s["agentFrame"], json!(false));
         assert_eq!(s["agentPause"], json!(2));
         assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
         assert_eq!(s["agentApps"], json!([]));

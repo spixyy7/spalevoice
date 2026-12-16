@@ -276,6 +276,7 @@ export const AgentPage: React.FC<{
           checked={s.agentPictures}
           onChange={(v) => void patch(v ? { agentPictures: v } : { agentPictures: v, agentSight: 'app' })}
         />
+        <SwitchRow label={t(lang, 'agent.frame.label')} desc={t(lang, 'agent.frame.desc')} checked={s.agentFrame} onChange={(v) => void patch({ agentFrame: v })} />
       </Section>
 
       <Section label={t(lang, 'agent.does')} keywords={t(lang, 'agent.keywords')}>

@@ -115,6 +115,8 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
         // The whole screen, without the programs that are kept from it.
         "whole": text(s, "agentSight") == "screen",
         "never": names("agentBlockedApps"),
+        // Windows' own frame around what is being looked at.
+        "frame": s.get("agentFrame").and_then(Value::as_bool) == Some(true),
         "only": if text(s, "agentAppsMode") == "listed" { names("agentApps") } else { Value::Null },
         "switch": may_go(s),
         "ai": ai_of(s),
@@ -1471,6 +1473,8 @@ mod tests {
             "agentBlockedApps": ["KeePass"], "agentAppsMode": "any", "agentApps": ["Excel"] });
         let setup = setup_of(&s, "Excel");
         assert_eq!(setup["whole"], json!(true));
+        assert_eq!(setup["frame"], json!(false));
+        assert_eq!(setup_of(&json!({ "agentFrame": true }), "Excel")["frame"], json!(true));
         assert_eq!(setup["effort"], json!("high"));
         assert_eq!(setup["never"], json!(["KeePass"]));
         assert_eq!(setup["only"], Value::Null);

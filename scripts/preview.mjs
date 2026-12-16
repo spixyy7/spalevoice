@@ -62,7 +62,7 @@ const MOCK = `
     hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'], hotkeyAgentMute: ['Control+Alt+M'], hotkeyAgentStop: ['Control+Alt+X'],
     agentTalk: false, agentPause: 2,
     agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentProvider: '', agentCommand: '',
-    agentEffort: '', agentSight: 'app', agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
+    agentEffort: '', agentSight: 'app', agentFrame: false, agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
     agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentMaxMinutes: 2,
     hotkeyProfiles: [{ id: 'p1', name: '', hotkeys: {} }], hotkeyProfileId: 'p1',
