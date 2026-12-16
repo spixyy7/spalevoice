@@ -31,8 +31,10 @@ use tauri::{AppHandle, Manager};
 /// "and now divide it by nine" still knows what "it" is.
 const IDLE: Duration = Duration::from_secs(120);
 
-/// The id of our own question, whether the AI may go to another app.
+/// The ids of our own questions: whether the AI may go to another app, and
+/// whether it may keep a note nobody asked it to keep.
 const GOING: &str = "going";
+const KEEPING: &str = "keeping";
 
 /// Where a wrong step is hardest to take back, or where the window is full of
 /// secrets. The list is the person's to change; this is what it starts as.
@@ -94,12 +96,75 @@ pub fn allowed(s: &Value, exe: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The AI as `freefall talk` names it.
-fn ai_of(s: &Value) -> String {
+/// The AI that is chosen, with what was chosen for it. Each has its own, and
+/// keeps it while another one is in use.
+#[derive(Debug, Default, PartialEq)]
+struct Pick {
+    /// Whose key it is: `claude`, `chatgpt`, or the id of an own one.
+    who: String,
+    /// As `freefall talk` names it; empty while there is none to choose.
+    ai: String,
+    model: String,
+    effort: String,
+    /// `plan`: what its own program is signed in with. `key`: an API key.
+    access: &'static str,
+    address: String,
+}
+
+/// With a key there is no plan that says which model is meant at first.
+const OPENAI_AT_FIRST: &str = "gpt-6-luna";
+
+fn pick_of(s: &Value) -> Pick {
+    let access = |k: &str| if text(s, k) == "key" { "key" } else { "plan" };
+    let of = |k: &str| text(s, k).to_string();
     match text(s, "agentAi") {
-        "chatgpt" => "chatgpt".into(),
-        "other" => text(s, "agentProvider").into(),
-        _ => "claude".into(),
+        "chatgpt" if access("agentChatgptAccess") == "key" => {
+            let model = Some(text(s, "agentOpenaiModel")).filter(|m| !m.is_empty()).unwrap_or(OPENAI_AT_FIRST);
+            Pick { who: "chatgpt".into(), ai: format!("openai:{model}"), effort: of("agentOpenaiEffort"), access: "key", ..Pick::default() }
+        }
+        "chatgpt" => Pick {
+            who: "chatgpt".into(),
+            ai: "chatgpt".into(),
+            model: of("agentChatgptModel"),
+            effort: of("agentChatgptEffort"),
+            access: "plan",
+            ..Pick::default()
+        },
+        "other" => {
+            let id = text(s, "agentAiId");
+            let list = s.get("agentAis").and_then(Value::as_array);
+            let Some(a) = list.and_then(|l| l.iter().find(|a| text(a, "id") == id)) else { return Pick::default() };
+            let model = text(a, "model");
+            Pick {
+                who: id.into(),
+                ai: if model.is_empty() { String::new() } else { format!("{}:{model}", text(a, "maker")) },
+                effort: text(a, "effort").into(),
+                access: "key",
+                address: text(a, "address").into(),
+                ..Pick::default()
+            }
+        }
+        _ => Pick {
+            who: "claude".into(),
+            ai: "claude".into(),
+            model: of("agentModel"),
+            effort: of("agentEffort"),
+            access: access("agentAccess"),
+            ..Pick::default()
+        },
+    }
+}
+
+/// The key an AI is started with. Claude and ChatGPT need one when they are to
+/// be used with one; whether an own AI does is for its maker to say.
+fn key_for(pick: &Pick) -> Result<String, &'static str> {
+    if pick.ai.is_empty() {
+        return Err("no-ai");
+    }
+    let key = if pick.access == "key" { crate::config::agent_key(&pick.who) } else { None };
+    match key {
+        None if pick.access == "key" && matches!(pick.who.as_str(), "claude" | "chatgpt") => Err("no-key"),
+        key => Ok(key.unwrap_or_default()),
     }
 }
 
@@ -109,9 +174,10 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
     let on = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(true);
     let kind = |k: &str| if text(s, k) == "ask" { "ask" } else { "never" };
     let names = |k: &str| s.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
+    let pick = pick_of(s);
     json!({
         "app": exe,
-        "effort": text(s, "agentEffort"),
+        "effort": pick.effort,
         // The whole screen, without the programs that are kept from it.
         "whole": text(s, "agentSight") == "screen",
         "never": names("agentBlockedApps"),
@@ -119,8 +185,13 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
         "frame": s.get("agentFrame").and_then(Value::as_bool) == Some(true),
         "only": if text(s, "agentAppsMode") == "listed" { names("agentApps") } else { Value::Null },
         "switch": may_go(s),
-        "ai": ai_of(s),
-        "model": if text(s, "agentAi") == "claude" { text(s, "agentModel") } else { "" },
+        "ai": pick.ai,
+        "model": pick.model,
+        "access": pick.access,
+        "address": pick.address,
+        // Whether it may keep notes. The notes themselves are not among the
+        // rules: they change while it works (`Live::notes`).
+        "memory": s.get("agentMemory").and_then(Value::as_bool) == Some(true),
         "language": match text(s, "uiLanguage") {
             "sr" => "Serbian (Latin script)",
             "zh" => "Simplified Chinese",
@@ -170,11 +241,24 @@ fn quiet(program: &PathBuf) -> Command {
     c
 }
 
+/// `freefall talk`. A key travels in the environment of that one process:
+/// every program here can read another one's command line.
+fn talk_command(program: &PathBuf, key: &str) -> Command {
+    let mut c = quiet(program);
+    c.arg("talk").env_remove("FREEFALL_TALK_KEY");
+    if !key.is_empty() {
+        c.env("FREEFALL_TALK_KEY", key);
+    }
+    c
+}
+
 // ─── The session ─────────────────────────────────────────────────────────────
 
 struct Live {
     gen: u64,
     setup: Value,
+    /// The notes it was last told about.
+    notes: Vec<String>,
     stdin: ChildStdin,
     /// Closing it ends the helper and everything the helper started.
     job: sys::Job,
@@ -218,8 +302,60 @@ const END_WORDS: [&str; 8] = [
     "stop listening", "end conversation", "prestani da slušaš", "prestani da slusas", "kraj razgovora",
     "престани да слушаш", "停止聆听", "结束对话",
 ];
-const ALLOW_WORDS: [&str; 6] = ["allow", "allow it", "dozvoli", "dozvoljavam", "дозволи", "允许"];
-const NO_WORDS: [&str; 9] = ["no", "ne", "nemoj", "ne dozvoli", "не", "немој", "不", "不要", "不允许"];
+const ALLOW_WORDS: [&str; 14] = [
+    "allow", "allow it", "i allow", "i allow it", "yes allow", "yes allow it", "allow allow",
+    "dozvoli", "dozvoljavam", "da dozvoli", "дозволи", "дозвољавам", "允许", "允許",
+];
+const NO_WORDS: [&str; 24] = [
+    "decline", "i decline", "decline it", "no decline", "declined", "deny", "i deny", "refuse", "dont allow", "do not allow",
+    "no", "ne", "nemoj", "ne dozvoli", "ne dozvoljavam", "odbij", "odbijam", "не", "немој", "одбиј", "одбијам",
+    "不", "不要", "不允许",
+];
+
+// ─── A spoken answer ─────────────────────────────────────────────────────────
+
+/// "Allow, or decline?", spoken by Piper's LJ Speech voice, which was trained on
+/// recordings in the public domain. Only the speech model hears it.
+const QUESTION: &[u8] = include_bytes!("../assets/allow-or-decline.wav");
+
+/// How "allow" and "decline" come back after the question. Nothing that is a
+/// word of its own is an allow: people greet each other while it waits.
+const LIKE_ALLOW: [&str; 5] = ["allowed", "aloud", "a loud", "alow", "allow please"];
+const LIKE_DECLINE: [&str; 9] =
+    ["declines", "declaim", "the line", "decline please", "recline", "incline", "digline", "de klein", "dekline"];
+
+/// Is the next short thing that is said most likely the answer to a question?
+pub fn asking() -> bool {
+    let st = state().lock().unwrap();
+    st.talk && st.open && !st.questions.is_empty() && st.said.is_empty()
+}
+
+pub fn after_question(wav: &[u8]) -> Vec<u8> {
+    crate::transcribe::said_after(QUESTION, wav)
+}
+
+/// Only the words, in small letters.
+fn bare(words: &str) -> String {
+    let kept: String = words.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What was said after the question, out of what the model heard of both. When
+/// the question is not in it, it is not known where the answer begins, and all
+/// of it counts as said.
+pub fn spoken_answer(heard: &str) -> String {
+    let words: Vec<&str> = heard.split_whitespace().collect();
+    let plain: Vec<String> = words.iter().map(|w| bare(w)).collect();
+    if plain.len() < 3 || !plain[1].starts_with("or") || !plain[2].starts_with("declin") {
+        return heard.to_string();
+    }
+    let rest = words[3..].join(" ");
+    match bare(&rest).as_str() {
+        said if LIKE_ALLOW.contains(&said) => "Allow".into(),
+        said if LIKE_DECLINE.contains(&said) => "Decline".into(),
+        _ => rest,
+    }
+}
 
 /// An answer that comes sooner than this was said before the question could be
 /// read, so it was meant for something else.
@@ -253,9 +389,9 @@ struct State {
     /// The AI is working on a request.
     busy: bool,
     questions: VecDeque<Question>,
-    /// Whoever waits for the answer to our own question, whether the AI may go
-    /// to another app. Dropped with the request, which is a no.
-    going: Option<Sender<bool>>,
+    /// Whoever waits for the answers to our own questions. Dropped with the
+    /// request, which is a no.
+    own: Vec<(String, Sender<bool>)>,
     /// What the pill shows; "" while there is none. "starting" is a pill that
     /// is being opened and shows nothing yet: the microphone is not live, and
     /// it must not look as if it were.
@@ -315,7 +451,7 @@ impl State {
     fn settle(&mut self, phase: &'static str, reply: &str, why: &str) {
         self.busy = false;
         self.questions.clear();
-        self.going = None;
+        self.own.clear();
         let over = matches!(phase, "done" | "failed" | "stopped" | "note");
         let listens = over && self.talk && self.mic;
         self.ends += over as u64;
@@ -345,8 +481,7 @@ impl State {
         }
         self.last = Some(Instant::now());
         if self.talk {
-            let bare: String = words.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
-            let bare = bare.split_whitespace().collect::<Vec<_>>().join(" ");
+            let bare = bare(words);
             let is = |list: &[&str]| list.contains(&bare.as_str());
             if bare.is_empty() {
                 return Heard::Nothing;
@@ -493,9 +628,9 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     if let Some(old) = st.live.take() {
         old.end();
     }
+    let key = key_for(&pick_of(&s))?;
     let program = command_path(text(&s, "agentCommand")).ok_or("missing")?;
-    let mut child = quiet(&program)
-        .arg("talk")
+    let mut child = talk_command(&program, &key)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -510,8 +645,13 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     };
     st.gens += 1;
     let gen = st.gens;
-    let mut live = Live { gen, setup: setup.clone(), stdin, job, used: Instant::now() };
-    live.tell(setup);
+    let notes = notes_in(s.get("agentNotes"));
+    let mut live = Live { gen, setup: setup.clone(), notes, stdin, job, used: Instant::now() };
+    let mut start = setup;
+    if start["memory"] == json!(true) {
+        start["notes"] = json!(live.notes);
+    }
+    live.tell(start);
     st.live = Some(live);
     crate::logline(&format!("[agent] session {gen} for {}", st.target));
 
@@ -566,6 +706,11 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
             let (a, id, name, heard) = (app.clone(), part("id"), part("name"), st.heard.clone());
             // Finding, asking and opening all take their time.
             std::thread::spawn(move || go(&a, gen, &id, &name, &heard));
+        }
+        if word("event") == Some("memory") && st.busy {
+            let part = |k: &str| word(k).unwrap_or("").to_string();
+            let (a, id, add, drop, heard) = (app.clone(), part("id"), part("add"), part("drop"), st.heard.clone());
+            std::thread::spawn(move || keep(&a, gen, &id, &add, &drop, &heard));
         }
         // Esc is pressed for a hundred other reasons while nothing is done here.
         esc &= st.busy;
@@ -660,29 +805,7 @@ fn enter(
     enterable(s, found)?;
     let here = found.hwnd.is_some() && found.exe.as_deref().is_some_and(|e| same_app(e, from));
     if !here && !crate::agent_apps::named(heard, &found.names) {
-        let (tell, answer) = channel();
-        {
-            let mut st = state().lock().unwrap();
-            if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
-                return Err("stopped");
-            }
-            st.going = Some(tell);
-            st.questions.push_back(Question {
-                id: GOING.into(),
-                what: format!("go to \"{}\"", found.names[0]),
-                seconds: 60,
-                asked: Instant::now(),
-            });
-            st.phase = "working";
-        }
-        plate(app);
-        if answer.recv_timeout(Duration::from_secs(60)) != Ok(true) {
-            let mut st = state().lock().unwrap();
-            st.questions.retain(|q| q.id != GOING);
-            drop(st);
-            plate(app);
-            return Err("no");
-        }
+        ask(app, gen, GOING, format!("go to \"{}\"", found.names[0]))?;
     }
     let here = match found.hwnd {
         Some(_) => found.clone(),
@@ -692,6 +815,115 @@ fn enter(
     enterable(s, &here)?;
     let (Some(hwnd), Some(exe)) = (here.hwnd, here.exe) else { return Err("none") };
     Ok((exe, crate::agent_apps::bring_to_front(hwnd)))
+}
+
+/// A question of our own, in the pill. Ok when the person said yes to it.
+fn ask(app: &AppHandle, gen: u64, id: &str, what: String) -> Result<(), &'static str> {
+    let (tell, answer) = channel();
+    {
+        let mut st = state().lock().unwrap();
+        if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
+            return Err("stopped");
+        }
+        // Asked twice at once, the first one is no longer waited for.
+        st.own.retain(|(i, _)| i != id);
+        st.questions.retain(|q| q.id != id);
+        st.own.push((id.into(), tell));
+        st.questions.push_back(Question { id: id.into(), what, seconds: 60, asked: Instant::now() });
+        st.phase = "working";
+    }
+    plate(app);
+    match answer.recv_timeout(Duration::from_secs(60)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("no"),
+        Err(gone) => {
+            if gone == std::sync::mpsc::RecvTimeoutError::Timeout {
+                state().lock().unwrap().questions.retain(|q| q.id != id);
+                plate(app);
+            }
+            Err("no")
+        }
+    }
+}
+
+// ─── What it remembers ───────────────────────────────────────────────────────
+
+const NOTES: usize = 100;
+const NOTE_CHARS: usize = 1000;
+
+/// The notes in a setting: text, each one once, not endlessly many.
+pub fn notes_in(v: Option<&Value>) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    for n in v.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        let n: String = n.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NOTE_CHARS).collect();
+        if !n.is_empty() && !notes.contains(&n) && notes.len() < NOTES {
+            notes.push(n);
+        }
+    }
+    notes
+}
+
+/// The notes with one added, one taken away, or one put in another's place.
+fn with_note(notes: &[String], add: &str, drop: &str) -> Result<Vec<String>, &'static str> {
+    let mut next = notes.to_vec();
+    let place = next.iter().position(|n| !drop.is_empty() && n.to_lowercase() == drop.to_lowercase());
+    if let Some(i) = place {
+        next.remove(i);
+    } else if add.is_empty() {
+        return Err("none");
+    }
+    if !add.is_empty() && !next.iter().any(|n| n == add) {
+        if next.len() >= NOTES {
+            return Err("full");
+        }
+        next.insert(place.unwrap_or(next.len()), add.into());
+    }
+    Ok(next)
+}
+
+/// Did the person themselves speak of remembering or forgetting? Otherwise it
+/// is the AI's idea, or that of something it read on the screen, and they are
+/// asked: what is in the notes is believed the next time.
+fn spoke_of_memory(heard: &str) -> bool {
+    const WORDS: [&str; 17] = [
+        "remember", "memor", "keep in mind", "dont forget", "forget", "save this", "save that", "note that", "note this",
+        "zapamt", "upamt", "pamti", "zaborav", "запамт", "упамт", "заборав", "记",
+    ];
+    let heard = bare(heard);
+    WORDS.iter().any(|w| heard.contains(w)) || heard.contains('忘')
+}
+
+fn keep(app: &AppHandle, gen: u64, id: &str, add: &str, drop: &str, heard: &str) {
+    let one = |x: &str| notes_in(Some(&json!([x]))).pop().unwrap_or_default();
+    let (add, drop) = (one(add), one(drop));
+    let on = || crate::config::settings()["agentMemory"] == json!(true);
+    let kept = || -> Result<Vec<String>, &'static str> {
+        if !on() {
+            return Err("no");
+        }
+        if !spoke_of_memory(heard) {
+            let what = if add.is_empty() { format!("forget \"{drop}\"") } else { format!("remember \"{add}\"") };
+            ask(app, gen, KEEPING, what)?;
+        }
+        // As they are now: they can be changed in Settings while it is asked.
+        let next = with_note(&notes_in(crate::config::settings().get("agentNotes")), &add, &drop)?;
+        if let Some(l) = state().lock().unwrap().live.as_mut().filter(|l| l.gen == gen) {
+            l.notes = next.clone();
+        }
+        crate::dispatch::apply_settings_patch(app, &json!({ "agentNotes": next }));
+        Ok(next)
+    }();
+    crate::logline(&match &kept {
+        Ok(notes) => format!("[agent] session {gen} has {} notes now", notes.len()),
+        Err(why) => format!("[agent] session {gen} did not change its notes ({why})"),
+    });
+    let reply = match kept {
+        Ok(notes) => json!({ "do": "memory", "id": id, "ok": true, "notes": notes }),
+        Err(why) => json!({ "do": "memory", "id": id, "ok": false, "why": why }),
+    };
+    if let Some(l) = state().lock().unwrap().live.as_mut().filter(|l| l.gen == gen) {
+        l.tell(reply);
+    }
 }
 
 // ─── From the key to the request ─────────────────────────────────────────────
@@ -1015,10 +1247,12 @@ pub fn answer(app: &AppHandle, id: &str, yes: bool) {
             return;
         }
         st.questions.pop_front();
-        if id == GOING {
-            if let Some(waiting) = st.going.take() {
-                let _ = waiting.send(yes);
-            }
+        // The one behind it comes up only now, and has to be read first too.
+        if let Some(q) = st.questions.front_mut() {
+            q.asked = Instant::now();
+        }
+        if let Some(i) = st.own.iter().position(|(i, _)| i == id) {
+            let _ = st.own.remove(i).1.send(yes);
         } else if let Some(l) = st.live.as_mut() {
             l.tell(json!({ "do": "answer", "id": id, "yes": yes }));
         }
@@ -1058,12 +1292,46 @@ pub fn settings_changed(app: &AppHandle) {
         crate::logline("[agent] settings changed, session closed");
         plate(app);
     }
+    let notes = notes_in(crate::config::settings().get("agentNotes"));
+    if let Some(l) = state().lock().unwrap().live.as_mut().filter(|l| l.notes != notes && l.setup["memory"] == json!(true)) {
+        l.tell(json!({ "do": "notes", "notes": notes }));
+        l.notes = notes;
+    }
+}
+
+/// A key was saved or taken away. The session that is open was started with
+/// what there was before; the next request starts one with what there is now.
+pub fn key_changed(app: &AppHandle) {
+    {
+        let mut st = state().lock().unwrap();
+        let Some(l) = st.live.take() else { return };
+        l.end();
+        if st.busy {
+            st.settle("stopped", "", "");
+        }
+    }
+    plate(app);
 }
 
 // ─── The pill ────────────────────────────────────────────────────────
 
 pub fn plate_state() -> Value {
-    state().lock().unwrap().plate()
+    let mut plate = state().lock().unwrap().plate();
+    if !plate["question"].is_null() && plate["talk"] == json!(true) && plate["mic"] == json!(true) {
+        plate["question"]["say"] = answers();
+    }
+    plate
+}
+
+/// The two words to answer with, in the language the speech model listens for.
+fn answers() -> Value {
+    let s = crate::config::settings();
+    let lang = crate::langs::effective(text(&s, "model"), text(&s, "serverModel"), &crate::relay::dictation_lang());
+    match lang.as_str() {
+        "sr" | "hr" | "bs" => json!(["dozvoli", "odbij"]),
+        "zh" => json!(["允许", "不允许"]),
+        _ => json!(["allow", "decline"]),
+    }
 }
 
 /// The pill's window gets what to show: at every change, and once when it
@@ -1112,38 +1380,91 @@ pub fn dismiss(app: &AppHandle) {
 
 // ─── For Settings ────────────────────────────────────────────────────────────
 
-/// Is Freefall here, and is the chosen AI signed in? `why` is a code; Settings
-/// has the words. Takes a few seconds, and sends nothing anywhere but the one
-/// sign-in question the AI's own program asks.
-pub fn check() -> Value {
-    let s = crate::config::settings();
+/// One question to Freefall, which starts, answers with one line and is gone.
+/// `why` is a code; Settings has the words.
+fn ask_freefall(args: &[&str], key: &str, wait: u64, mine: impl FnOnce(sys::Job) -> Option<sys::Job>) -> Value {
     let no = |why: &str| json!({ "ok": false, "why": why });
-    let ai = ai_of(&s);
-    if ai.is_empty() {
-        return no("bad-ai");
-    }
+    let s = crate::config::settings();
     let Some(program) = command_path(text(&s, "agentCommand")) else { return no("missing") };
-    let child = quiet(&program)
-        .args(["talk", "--check", &ai])
+    let child = talk_command(&program, key)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let Ok(child) = child else { return no("missing") };
-    let job = sys::Job::around(&child);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let job = mine(sys::Job::around(&child));
+    let (tx, rx) = channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    let out = rx.recv_timeout(Duration::from_secs(40));
+    let out = rx.recv_timeout(Duration::from_secs(wait));
     drop(job);
     let Ok(Ok(out)) = out else { return no("slow") };
     let last = String::from_utf8_lossy(&out.stdout);
     last.lines()
         .rev()
         .find_map(|l| serde_json::from_str::<Value>(l).ok().filter(Value::is_object))
-        // A Freefall from before `talk` prints its usage instead.
+        // A Freefall from before this prints its usage instead.
         .unwrap_or_else(|| no("old"))
+}
+
+/// Is Freefall here, and can the chosen AI be used? With a plan its own program
+/// is asked whether it is signed in, with a key its maker is asked whether the
+/// key is good. Nothing else is sent anywhere.
+pub fn check() -> Value {
+    let pick = pick_of(&crate::config::settings());
+    let key = match key_for(&pick) {
+        Ok(key) => key,
+        Err(why) => return json!({ "ok": false, "why": why }),
+    };
+    let mut args = vec!["--check", pick.ai.as_str(), "--access", pick.access];
+    if !pick.address.is_empty() {
+        args.extend(["--address", pick.address.as_str()]);
+    }
+    ask_freefall(&args, &key, 40, Some)
+}
+
+/// The models there are to choose from: for `chatgpt`, those of the plan or of
+/// the key, whichever is in use; for an own AI, those of its maker or server.
+/// `typed` is a key that is not saved yet.
+pub fn models(of: &Value, typed: &str) -> Value {
+    let who = text(of, "who");
+    let plan = who == "chatgpt" && pick_of(&json!({ "agentAi": "chatgpt", "agentChatgptAccess": text(of, "access") })).access == "plan";
+    let ai = if plan { "chatgpt" } else if who == "chatgpt" { "openai" } else { text(of, "maker") };
+    if !plan && !crate::config::AI_MAKERS.contains(&ai) {
+        return json!({ "ok": false, "why": "bad-ai" });
+    }
+    let typed = typed.trim().to_string();
+    let key = if plan { String::new() } else if typed.is_empty() { crate::config::agent_key(who).unwrap_or_default() } else { typed };
+    let mut args = vec!["--models", ai, "--access", if plan { "plan" } else { "key" }];
+    let address = text(of, "address");
+    if !address.is_empty() {
+        args.extend(["--address", address]);
+    }
+    ask_freefall(&args, &key, 40, Some)
+}
+
+/// Sign in to Claude or ChatGPT: the AI's own program opens its page in the
+/// browser, and this waits until that is done. Asked for again, the page before
+/// is no longer waited for: it may have been closed.
+pub fn sign_in(who: &str) -> Value {
+    static WAITING: Mutex<(u64, Option<sys::Job>)> = Mutex::new((0, None));
+    if !matches!(who, "claude" | "chatgpt") {
+        return json!({ "ok": false, "why": "bad-ai" });
+    }
+    let mut turn = 0;
+    let out = ask_freefall(&["--sign-in", who], "", 320, |job| {
+        let mut w = WAITING.lock().unwrap();
+        *w = (w.0 + 1, Some(job));
+        turn = w.0;
+        None
+    });
+    let mut w = WAITING.lock().unwrap();
+    if w.0 == turn {
+        w.1 = None;
+    }
+    out
 }
 
 /// The program file behind a window.
@@ -1347,6 +1668,91 @@ mod tests {
         assert_ne!(first, next, "another set of rules is another session");
         s["agentSend"] = json!("always");
         assert_eq!(setup_of(&s, "Mail")["limits"]["send"], "never", "a word nobody knows is a no");
+    }
+
+    #[test]
+    fn every_ai_keeps_what_was_chosen_for_it() {
+        let mut s = json!({
+            "agentAi": "claude", "agentModel": "opus", "agentEffort": "max",
+            "agentChatgptModel": "gpt-x", "agentChatgptEffort": "low", "agentOpenaiModel": "", "agentOpenaiEffort": "high",
+            "agentAiId": "b2", "agentAis": [
+                { "id": "a1", "maker": "gemini", "model": "g" },
+                { "id": "b2", "maker": "openai-compatible", "model": "m", "effort": "medium", "address": "https://x/v1" },
+            ],
+        });
+        let said = |s: &Value| {
+            let v = setup_of(s, "Mail");
+            ["ai", "model", "effort", "access", "address"].map(|k| v[k].as_str().unwrap().to_string()).join("|")
+        };
+        assert_eq!(said(&s), "claude|opus|max|plan|");
+        s["agentAccess"] = json!("key");
+        assert_eq!(said(&s), "claude|opus|max|key|");
+        s["agentAi"] = json!("chatgpt");
+        assert_eq!(said(&s), "chatgpt|gpt-x|low|plan|");
+        s["agentChatgptAccess"] = json!("key");
+        assert_eq!(said(&s), format!("openai:{OPENAI_AT_FIRST}||high|key|"));
+        s["agentAi"] = json!("other");
+        assert_eq!(said(&s), "openai-compatible:m||medium|key|https://x/v1");
+        assert_eq!(pick_of(&s).who, "b2");
+        s["agentAiId"] = json!("");
+        assert_eq!(key_for(&pick_of(&s)), Err("no-ai"));
+    }
+
+    #[test]
+    fn a_key_is_never_on_the_command_line() {
+        let c = talk_command(&PathBuf::from("freefall.exe"), "sk-secret");
+        assert!(c.get_args().all(|a| !a.to_string_lossy().contains("secret")));
+        assert!(c.get_envs().any(|(k, v)| k == "FREEFALL_TALK_KEY" && v.is_some_and(|v| v == "sk-secret")));
+        let c = talk_command(&PathBuf::from("freefall.exe"), "");
+        assert!(c.get_envs().any(|(k, v)| k == "FREEFALL_TALK_KEY" && v.is_none()), "nor one left from elsewhere");
+    }
+
+    #[test]
+    fn the_question_put_in_front_is_taken_out_again() {
+        for (heard, said) in [
+            ("Allow or decline. Allow.", "Allow."),
+            ("Allow or decline? Aloud.", "Allow"),
+            ("Allow or decline. The line.", "Decline"),
+            ("Allow, or decline? Open the calculator.", "Open the calculator."),
+            ("Allow or decline.", ""),
+            // A greeting is not an allow, nor is what "halo" and "alo" become.
+            ("Allow or decline. Hello.", "Hello."),
+            ("Allow or decline. Hollow.", "Hollow."),
+            // Without the question all of it was said.
+            ("I decline.", "I decline."),
+            ("Allow", "Allow"),
+        ] {
+            assert_eq!(spoken_answer(heard), said, "{heard}");
+        }
+        let wav = after_question(&crate::transcribe::said_after(&[], &[0; 44 + 320]));
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, wav.len() - 44);
+        assert!(crate::transcribe::wav_seconds(&wav) > 1.5);
+        assert_eq!((&QUESTION[..4], &QUESTION[36..40]), (&b"RIFF"[..], &b"data"[..]));
+    }
+
+    #[test]
+    fn a_note_is_added_replaced_and_taken_away() {
+        let notes = notes_in(Some(&json!(["Ana is  ana_k", "", 5, "Ana is ana_k", "Reports go to Mark"])));
+        assert_eq!(notes, ["Ana is ana_k", "Reports go to Mark"]);
+        assert_eq!(with_note(&notes, "x", "").unwrap(), ["Ana is ana_k", "Reports go to Mark", "x"]);
+        assert_eq!(with_note(&notes, "Ana is ana_m", "ana is ana_k").unwrap(), ["Ana is ana_m", "Reports go to Mark"]);
+        assert_eq!(with_note(&notes, "", "Reports go to Mark").unwrap(), ["Ana is ana_k"]);
+        assert_eq!(with_note(&notes, "", "nothing like it"), Err("none"));
+        assert_eq!(with_note(&notes, "Ana is ana_k", "").unwrap(), notes);
+        let full: Vec<String> = (0..NOTES).map(|i| i.to_string()).collect();
+        assert_eq!(with_note(&full, "one more", ""), Err("full"));
+        assert!(with_note(&full, "instead", "7").is_ok());
+    }
+
+    #[test]
+    fn only_the_persons_own_word_saves_a_note_without_asking() {
+        for yes in ["Remember that Ana is ana_k", "Memorize this", "don't forget", "Zapamti ovo", "zaboravi to", "记住这个"] {
+            assert!(spoke_of_memory(yes), "{yes}");
+        }
+        for no in ["Read me this message", "Open the calculator", "Pošalji poruku Ani"] {
+            assert!(!spoke_of_memory(no), "{no}");
+        }
     }
 
     #[test]

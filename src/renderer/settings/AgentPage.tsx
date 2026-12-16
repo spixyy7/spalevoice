@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Check, X } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { Row, Section, Segmented, SwitchRow } from './controls';
-import type { AgentCheck, UserSettings } from '../../shared/types';
+import { AgentAi, AgentNotes } from './AgentAi';
+import type { UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
 
 // ─── AI control ──────────────────────────────────────────────────────────────
@@ -92,41 +93,6 @@ const AppNames: React.FC<{
   );
 };
 
-/** A line of text that is saved when the person is done with it. */
-const Field: React.FC<{ value: string; placeholder: string; label: string; onSave: (v: string) => void }> = ({ value, placeholder, label, onSave }) => {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const save = () => { if (draft.trim() !== value) onSave(draft.trim()); };
-  return (
-    <input
-      className="sv-input sv-input-mono"
-      value={draft}
-      spellCheck={false}
-      placeholder={placeholder}
-      aria-label={label}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={save}
-      onKeyDown={(e) => { if (e.key === 'Enter') save(); }}
-    />
-  );
-};
-
-type Effort = UserSettings['agentEffort'];
-
-/** How much each AI can be told to think. Not all of them know every step. */
-const EFFORTS: Record<UserSettings['agentAi'], Effort[]> = {
-  claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'],
-  chatgpt: ['', 'low', 'medium', 'high', 'xhigh'],
-  other: ['', 'low', 'medium', 'high'],
-};
-
-/** The codes the host and Freefall answer a check with, and the one for all
- *  the others. */
-const CHECK_CODES = [
-  'missing', 'old', 'slow', 'client', 'no-claude', 'claude-signed-out', 'claude-unknown',
-  'no-codex', 'codex-signed-out', 'codex-api-key', 'codex-unknown', 'no-key', 'bad-ai',
-];
-
 export const AgentPage: React.FC<{
   lang: UiLang;
   s: UserSettings;
@@ -135,35 +101,10 @@ export const AgentPage: React.FC<{
    *  every other shortcut is. */
   shortcut: (key: 'hotkeyAgent' | 'hotkeyAgentMute' | 'hotkeyAgentStop') => React.ReactNode;
 }> = ({ lang, s, patch, shortcut }) => {
-  const [check, setCheck] = useState<AgentCheck | null>(null);
-  const [checking, setChecking] = useState(false);
-  const asked = useRef(0);
-
-  // An answer about Claude says nothing about ChatGPT.
-  useEffect(() => { asked.current += 1; setCheck(null); setChecking(false); }, [s.agentAi, s.agentProvider, s.agentCommand]);
-
-  const runCheck = async () => {
-    const mine = ++asked.current;
-    setChecking(true);
-    setCheck(null);
-    let r: AgentCheck;
-    try { r = await window.spaleVoice.agentCheck(); } catch { r = { ok: false, why: 'missing' }; }
-    if (mine !== asked.current) return;
-    setCheck(r);
-    setChecking(false);
-  };
-
-  const checkLine = !check ? '' : check.ok
-    ? t(lang, `agent.check.ok.${s.agentAi}`)
-    : t(lang, `agent.check.${CHECK_CODES.includes(check.why ?? '') ? check.why : 'failed'}`);
-  const efforts = EFFORTS[s.agentAi];
-  // Chosen for another AI that goes further: this one's furthest is what it gets.
-  const effort = efforts.includes(s.agentEffort) ? s.agentEffort : efforts[efforts.length - 1];
   const askOrNever = [
     { value: 'ask' as const, label: t(lang, 'agent.ask') },
     { value: 'never' as const, label: t(lang, 'agent.never') },
   ];
-  const wherefound = !!s.agentCommand || check?.why === 'missing' || check?.why === 'old';
 
   return (
     <>
@@ -172,7 +113,7 @@ export const AgentPage: React.FC<{
           label={<>{t(lang, 'agent.on.label')} <span className="sv-nav-tag">{t(lang, 'agent.test')}</span></>}
           desc={t(lang, 'agent.on.desc')}
           checked={s.agentEnabled}
-          onChange={(v) => { void patch({ agentEnabled: v }); if (v) void runCheck(); }}
+          onChange={(v) => void patch({ agentEnabled: v })}
         />
         <Row label={t(lang, 'agent.key.label')} desc={t(lang, s.agentTalk ? 'agent.key.desc.talk' : 'agent.key.desc')}>{shortcut('hotkeyAgent')}</Row>
         <SwitchRow label={t(lang, 'agent.talk.label')} desc={t(lang, 'agent.talk.desc')} checked={s.agentTalk} onChange={(v) => void patch({ agentTalk: v })} />
@@ -187,59 +128,17 @@ export const AgentPage: React.FC<{
         )}
         <Row label={t(lang, 'agent.mutekey.label')} desc={t(lang, 'agent.mutekey.desc')}>{shortcut('hotkeyAgentMute')}</Row>
         <Row label={t(lang, 'agent.stopkey.label')} desc={t(lang, 'agent.stopkey.desc')}>{shortcut('hotkeyAgentStop')}</Row>
-        <Row label={t(lang, 'agent.ai.label')} desc={t(lang, `agent.ai.desc.${s.agentAi}`)} stacked keywords="claude chatgpt codex gemini ollama openrouter anthropic openai model sonnet opus haiku">
-          <Segmented
-            value={s.agentAi}
-            options={[
-              { value: 'claude', label: 'Claude' },
-              { value: 'chatgpt', label: 'ChatGPT' },
-              { value: 'other', label: t(lang, 'agent.ai.other') },
-            ]}
-            onChange={(v) => void patch({ agentAi: v })}
-          />
-          {s.agentAi === 'claude' && (
-            <div className="sv-fill-line sv-agent-model">
-              <span className="sv-fill-label">{t(lang, 'agent.model')}</span>
-              <Segmented
-                compact
-                value={s.agentModel}
-                options={[
-                  { value: 'haiku', label: 'Haiku' },
-                  { value: 'sonnet', label: 'Sonnet' },
-                  { value: 'opus', label: 'Opus' },
-                ]}
-                onChange={(v) => void patch({ agentModel: v })}
-              />
-              <span className="sv-fill-sample">{t(lang, `agent.model.${s.agentModel}`)}</span>
-            </div>
-          )}
-          {s.agentAi === 'other' && (
-            <Field value={s.agentProvider} placeholder="gemini:gemini-3-flash" label={t(lang, 'agent.ai.other')} onSave={(v) => void patch({ agentProvider: v })} />
-          )}
-        </Row>
-        <Row label={t(lang, 'agent.effort.label')} desc={t(lang, `agent.effort.desc.${effort ? 'set' : s.agentAi}`)} stacked keywords="thinking effort reasoning">
-          <Segmented
-            value={effort}
-            options={efforts.map((e) => ({ value: e, label: t(lang, `agent.effort.${e || 'auto'}`) }))}
-            onChange={(v) => void patch({ agentEffort: v })}
-          />
-        </Row>
-        <Row label={t(lang, 'agent.check.label')} desc={t(lang, 'agent.check.desc')} stacked>
-          <div className="sv-check">
-            <button type="button" className="sv-btn" disabled={checking} onClick={() => void runCheck()}>
-              <Activity size={13} /> {t(lang, 'agent.check.do')}
-            </button>
-            {checking && <span className="sv-check-line">{t(lang, 'agent.check.busy')}</span>}
-            {checkLine && (
-              <span className={`sv-check-line${check?.ok ? '' : ' fault'}`} role="status">
-                {check?.ok ? <Check size={13} /> : <AlertTriangle size={13} />} {checkLine}
-              </span>
-            )}
-          </div>
-          {wherefound && (
-            <Field value={s.agentCommand} placeholder="C:\...\freefall.exe" label={t(lang, 'agent.command')} onSave={(v) => void patch({ agentCommand: v })} />
-          )}
-        </Row>
+      </Section>
+
+      <AgentAi lang={lang} s={s} patch={patch} />
+
+      <Section label={t(lang, 'agent.memory')} keywords={t(lang, 'agent.keywords')}>
+        <SwitchRow label={t(lang, 'agent.memory.label')} desc={t(lang, 'agent.memory.desc')} checked={s.agentMemory} onChange={(v) => void patch({ agentMemory: v })} />
+        {(s.agentMemory || s.agentNotes.length > 0) && (
+          <Row label={t(lang, 'agent.memory.notes')} desc={t(lang, s.agentNotes.length ? 'agent.memory.notes.desc' : 'agent.memory.none')} stacked keywords="remember memorize note forget">
+            <AgentNotes lang={lang} notes={s.agentNotes} onChange={(v) => void patch({ agentNotes: v })} />
+          </Row>
+        )}
       </Section>
 
       <Section label={t(lang, 'agent.sees')} keywords={t(lang, 'agent.keywords')}>

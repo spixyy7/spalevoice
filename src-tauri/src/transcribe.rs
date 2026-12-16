@@ -1377,9 +1377,23 @@ fn check_verdict(asked: &str, answered: Option<&str>, listed: Option<&[String]>)
 /// server may give back an empty transcript or a stock phrase, and either is
 /// an answer.
 fn silent_wav(ms: u32) -> Vec<u8> {
+    wav_of(&vec![0; (16 * ms * 2) as usize])
+}
+
+/// What was recorded, with something said in front of it. A model hears a lone
+/// word better when it knows what it is an answer to.
+pub fn said_after(clip: &[u8], wav: &[u8]) -> Vec<u8> {
+    let mut samples = clip.get(44..).unwrap_or_default().to_vec();
+    samples.resize(samples.len() + 9_600, 0); // 0.3 s
+    samples.extend_from_slice(wav.get(44..).unwrap_or_default());
+    wav_of(&samples)
+}
+
+/// A WAV file around samples in the recorder's format.
+fn wav_of(samples: &[u8]) -> Vec<u8> {
     const RATE: u32 = 16_000;
-    let data_len = RATE * ms / 1000 * 2;
-    let mut w = Vec::with_capacity(44 + data_len as usize);
+    let data_len = samples.len() as u32;
+    let mut w = Vec::with_capacity(44 + samples.len());
     w.extend_from_slice(b"RIFF");
     w.extend_from_slice(&(36 + data_len).to_le_bytes());
     w.extend_from_slice(b"WAVEfmt ");
@@ -1392,7 +1406,7 @@ fn silent_wav(ms: u32) -> Vec<u8> {
     w.extend_from_slice(&16u16.to_le_bytes()); // bits a sample
     w.extend_from_slice(b"data");
     w.extend_from_slice(&data_len.to_le_bytes());
-    w.resize(44 + data_len as usize, 0);
+    w.extend_from_slice(samples);
     w
 }
 

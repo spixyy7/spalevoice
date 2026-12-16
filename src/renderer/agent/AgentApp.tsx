@@ -28,11 +28,21 @@ const STAYS_MS: Partial<Record<AgentPlate['phase'], number>> = {
 const WHY_CODES = [
   'time', 'app', 'client', 'brain', 'ai', 'missing', 'no-claude', 'no-app', 'blocked', 'unlisted',
   'error', 'hearing', 'nothing', 'go-none', 'go-blocked', 'go-unlisted', 'go-no',
+  'no-key', 'no-ai', 'keep-no', 'keep-none', 'keep-full',
 ];
+
+/** A question about its memory: which, and the note it is about. The whole note
+ *  is read before it is answered, so it goes where there is room for it. */
+function noteIn(what: string): { act: string; note: string } | null {
+  const m = /^(remember|forget) "([\s\S]*)"$/.exec(what);
+  return m && { act: m[1], note: m[2] };
+}
 
 /** `press button "Send"` in the person's language. What the button says stays
  *  as the app says it; a step in a form not known here stays as it is. */
 export function stepInWords(lang: UiLang, what: string): string {
+  const about = noteIn(what);
+  if (about) return t(lang, `agent.step.${about.act}`);
   let m = /^press \w+(?: \w+)? "([\s\S]*)"$/.exec(what);
   if (m) return t(lang, 'agent.step.press', { name: m[1] });
   m = /^type "([\s\S]*)" in [\w ]+ "([\s\S]*)"$/.exec(what);
@@ -162,7 +172,12 @@ export const AgentApp: React.FC = () => {
     : over === 'failed' || over === 'note' ? (WHY_CODES.includes(why) ? t(lang, `agent.why.${why}`, { app: p?.app ?? '' }) : why || t(lang, 'agent.why.error'))
     : '';
   const heard = busy || phase === 'listening' ? p?.heard : '';
-  const said = { heard: heard || '', next: busy ? p?.next || '' : '', reply: !heard && fresh && !busy ? ending || '' : '' };
+  const said = {
+    heard: heard || '',
+    next: q ? (q.say ? t(lang, 'agent.plate.say', { yes: q.say[0], no: q.say[1] }) : '')
+      : busy && p?.next ? t(lang, 'agent.plate.next', { text: p.next }) : '',
+    reply: q ? noteIn(q.what)?.note ?? '' : !heard && fresh && !busy ? ending || '' : '',
+  };
   const under = !!(said.heard || said.next || said.reply);
   // The bubble also fades with its words still in it.
   const kept = useRef(said);
@@ -274,9 +289,9 @@ export const AgentApp: React.FC = () => {
         )}
       </div>
       {(under || !gone) && (
-        <div className={`ag-bubble${bubbleText.reply ? '' : ' ag-quiet'}${under ? '' : ' out'}`} key={bubbleText.reply ? `r${ends}` : 'heard'} ref={bubble}>
+        <div className={`ag-bubble${bubbleText.reply ? '' : ' ag-quiet'}${under ? '' : ' out'}`} key={q ? q.id : bubbleText.reply ? `r${ends}` : 'heard'} ref={bubble}>
           {bubbleText.reply || bubbleText.heard}
-          {bubbleText.next && <div className="ag-next">{t(lang, 'agent.plate.next', { text: bubbleText.next })}</div>}
+          {bubbleText.next && <div className={bubbleText.reply || bubbleText.heard ? `ag-next${q ? ' ag-say' : ''}` : ''}>{bubbleText.next}</div>}
         </div>
       )}
     </div>

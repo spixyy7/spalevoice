@@ -431,6 +431,17 @@ pub fn dispatch(
         // `agentCheck` starts Freefall once and waits for its answer, which is
         // why it is its own call.
         "agentCheck" => crate::agent::check(),
+        // The models the maker, the plan or the server has. With a key that is
+        // typed but not saved yet, for that one.
+        "agentModels" => crate::agent::models(args.first().unwrap_or(&Value::Null), &s(args, 1)),
+        // Waits for the person to sign in, in their browser.
+        "agentSignIn" => crate::agent::sign_in(&s(args, 0)),
+        "agentKeys" => json!(crate::config::agent_keys()),
+        "setAgentKey" => {
+            crate::config::set_agent_key(&s(args, 0), &s(args, 1));
+            crate::agent::key_changed(app);
+            json!({ "ok": true })
+        }
         "agentApps" => json!(crate::agent::open_apps()),
         "agentState" => crate::agent::plate_state(),
         "agentAnswer" => {
@@ -674,10 +685,21 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
         ),
     };
 
-    let (mut raw_text, mut usage) = match recognise(app, &model, &wav, &use_lang, &options) {
+    // A lone "allow" comes back as "hello", or as nothing. After the question
+    // it answers, it comes back right, so the question is put in front of it.
+    let answer = crate::relay::for_agent()
+        && use_lang == "en"
+        && crate::transcribe::wav_seconds(&wav) <= 3.5
+        && crate::agent::asking();
+    let sent = if answer { crate::agent::after_question(&wav) } else { Vec::new() };
+    let heard = recognise(app, &model, if answer { &sent } else { &wav }, &use_lang, &options);
+    let (mut raw_text, mut usage) = match heard {
         Ok(heard) => heard,
         Err(e) => return json!({ "text": "", "error": e }),
     };
+    if answer {
+        raw_text = crate::agent::spoken_answer(&raw_text);
+    }
 
     // Auto-detect, and it came back in a language nobody dictates here. Asking
     // again with Serbian named costs one more request on the rare utterance
@@ -901,7 +923,7 @@ fn set_hotkey(app: &AppHandle, accels: &[String], key: &str) -> Value {
 
 /// Everything that has to happen when a setting changes, in the order the
 /// Electron build did it.
-fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
+pub fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
     let before = crate::config::settings();
     let after = crate::config::patch_settings(patch);
 

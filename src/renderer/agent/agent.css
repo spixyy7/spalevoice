@@ -196,6 +196,7 @@
 /* What was understood is quieter than what is answered. */
 .ag-bubble.ag-quiet { color: var(--ag-ink2); }
 .ag-next { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--ag-ink) 12%, transparent); }
+.ag-say { color: var(--ag-ink2); }
 .ag-bubble::-webkit-scrollbar { width: 6px; }
 .ag-bubble::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ag-ink) 20%, transparent); border-radius: 3px; }
 

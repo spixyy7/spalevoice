@@ -61,7 +61,7 @@ const MOCK = `
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
     hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'], hotkeyAgentMute: ['Control+Alt+M'], hotkeyAgentStop: ['Control+Alt+X'],
     agentTalk: false, agentPause: 2,
-    agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentProvider: '', agentCommand: '',
+    agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentCommand: '', agentAccess: 'plan', agentChatgptAccess: 'plan', agentChatgptModel: '', agentChatgptEffort: 'low', agentOpenaiModel: '', agentOpenaiEffort: '', agentAis: [], agentAiId: '', agentMemory: true, agentNotes: [],
     agentEffort: '', agentSight: 'app', agentFrame: false, agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
     agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentMaxMinutes: 2,
@@ -77,6 +77,19 @@ const MOCK = `
   if (qs.get('effort')) settings.agentEffort = qs.get('effort');
   if (qs.get('ai')) settings.agentAi = qs.get('ai');
   if (qs.get('talk')) settings.agentTalk = true;
+  // &access=key, &gpt=<model>, &ais=some (three of one's own), &notes=some.
+  if (qs.get('access')) settings.agentAccess = settings.agentChatgptAccess = qs.get('access');
+  if (qs.get('gpt')) settings.agentChatgptModel = qs.get('gpt');
+  if (qs.get('ais')) {
+    settings.agentAis = [
+      { id: 'a1', name: 'Fast one', maker: 'gemini', model: 'gemini-flash', effort: 'low', address: '' },
+      { id: 'b2', name: 'Home computer', maker: 'ollama', model: 'qwen3-vl:8b', effort: '', address: '' },
+      { id: 'c3', name: '', maker: 'openrouter', model: 'some-lab/some-model', effort: 'high', address: '' },
+    ];
+    settings.agentAiId = qs.get('ais') === 'some' ? 'a1' : qs.get('ais');
+  }
+  if (qs.get('notes')) settings.agentNotes = ['In WeChat, Ana is ana_k', 'The weekly report goes to Mark as a PDF, with “Week” and the number of the week in the subject'];
+  const agentKeys = new Set(qs.get('ais') ? ['a1'] : []);
   if (qs.get('hotkeys') === 'several') {
     settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
     settings.hotkeyCancel = ['Escape', 'Mouse5'];
@@ -185,7 +198,7 @@ const MOCK = `
       next: qs.get('next') || '',
       text: over === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
       why: over === 'note' ? 'blocked' : over === 'failed' ? (qs.get('why') || 'time') : '',
-      question: phase === 'question' ? { id: 'q1', what: 'press button "Send"', seconds: 60 } : null,
+      question: phase === 'question' ? { id: 'q1', what: qs.get('what') || 'press button "Send"', seconds: 60, ...(talk ? { say: ['allow', 'decline'] } : {}) } : null,
     };
   };
   window.spaleVoice = new Proxy({
@@ -197,6 +210,13 @@ const MOCK = `
     // &talk=1 makes it a conversation (&speaking=1, &muted=1, &after=done), and
     // &from=starting begins in another state and goes to that one after 300 ms.
     agentCheck: async () => { const why = qs.get('check'); return why ? { ok: false, why } : { ok: true }; },
+    agentSignIn: async () => { await new Promise((r) => setTimeout(r, 4000)); return { ok: true }; },
+    agentKeys: async () => [...agentKeys],
+    setAgentKey: async (who, key) => { if (key) agentKeys.add(who); else agentKeys.delete(who); return { ok: true }; },
+    agentModels: async (of) => (of.access === 'plan' ? { ok: true, models: [
+      { id: 'gpt-a', name: 'GPT-A', about: 'Our most capable and intuitive model.', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
+      { id: 'gpt-b', name: 'GPT-B', about: 'Efficient model that excels at visual understanding and computer use.', efforts: ['low', 'medium', 'high'] },
+    ] } : of.maker === 'ollama' ? { ok: false, why: 'unreachable' } : { ok: true, models: [{ id: 'model-one', name: 'Model One' }, { id: 'model-two', name: 'Model Two' }] }),
     agentApps: async () => ['Excel', 'explorer', 'firefox', 'Spotify'],
     agentState: async () => plate(qs.get('from') || qs.get('plate') || 'thinking'),
     onAgentState: (cb) => {

@@ -144,11 +144,25 @@ pub fn default_settings() -> Value {
         // switches it on. Which AI, which apps, and what it may see and do.
         "agentEnabled": false,
         "agentAi": "claude",
+        // Every AI remembers its own choices: Claude's are the first three;
+        // ChatGPT has one pair for the plan and one for an API key, because
+        // the two do not offer the same models; the person's own AIs carry
+        // theirs in the list.
         "agentModel": "sonnet",
         "agentEffort": "",
+        "agentAccess": "plan",
+        "agentChatgptAccess": "plan",
+        "agentChatgptModel": "",
+        "agentChatgptEffort": "",
+        "agentOpenaiModel": "",
+        "agentOpenaiEffort": "",
+        "agentAis": [],
+        "agentAiId": "",
+        // What the AI was told to remember, in the person's own list.
+        "agentMemory": true,
+        "agentNotes": [],
         "agentTalk": false,
         "agentPause": 2,
-        "agentProvider": "",
         "agentCommand": "",
         "agentSight": "app",
         "agentFrame": false,
@@ -692,7 +706,7 @@ pub fn migrate(raw: &Value) -> Value {
         merged.insert(key.to_string(), json!(agent_hotkey(merged.get(key), at_first)));
     }
     migrate_hotkey_profiles(&mut merged);
-    migrate_agent(&mut merged);
+    migrate_agent(&mut merged, s);
     let sensitivity_ok = merged
         .get("micSensitivity")
         .and_then(|v| v.as_str())
@@ -906,15 +920,60 @@ fn agent_hotkey(v: Option<&Value>, at_first: &str) -> Vec<String> {
     crate::hotkeys::accelerator_list(v).unwrap_or_else(|| vec![at_first.to_string()])
 }
 
+/// Whom one of the person's own AIs can be from, as Freefall names them.
+pub const AI_MAKERS: [&str; 9] =
+    ["openai", "anthropic", "gemini", "openrouter", "deepseek", "vercel", "ollama", "lmstudio", "openai-compatible"];
+
+const AI_EFFORTS: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
+
+/// The person's own AIs. `s` is the file as it was: one from before there was
+/// a list has at most one, written as `maker:model`.
+fn own_ais(merged: &Map<String, Value>, s: &Map<String, Value>) -> Vec<Value> {
+    let short = |v: Option<&Value>, n: usize| js_string(v).trim().chars().take(n).collect::<String>();
+    let mut ais: Vec<Value> = Vec::new();
+    for o in merged.get("agentAis").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object) {
+        let (id, maker) = (short(o.get("id"), 40), short(o.get("maker"), 40));
+        if !valid_server_id(&id) || !AI_MAKERS.contains(&maker.as_str()) || ais.iter().any(|a| a["id"] == id.as_str()) {
+            continue;
+        }
+        let effort = short(o.get("effort"), 10);
+        ais.push(json!({
+            "id": id,
+            "name": short(o.get("name"), 60),
+            "maker": maker,
+            "model": short(o.get("model"), 120),
+            "effort": if AI_EFFORTS.contains(&effort.as_str()) { effort } else { String::new() },
+            "address": short(o.get("address"), 400),
+        }));
+    }
+    let old = short(s.get("agentProvider"), 400);
+    if ais.is_empty() && !s.contains_key("agentAis") {
+        if let Some((maker, model)) = old.split_once(':').filter(|(m, _)| AI_MAKERS.contains(m)) {
+            let effort = short(merged.get("agentEffort"), 10);
+            ais.push(json!({ "id": "a1", "name": "", "maker": maker, "model": model, "effort": effort, "address": "" }));
+        }
+    }
+    ais
+}
+
 /// AI control's settings, each held to what it can be. A value nobody knows —
 /// a hand-edited file, an older or newer version — falls to the careful side.
-fn migrate_agent(merged: &mut Map<String, Value>) {
+fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
+    // One thinking effort was for every AI, which is now where each starts.
+    if !s.contains_key("agentChatgptEffort") {
+        let effort = merged.get("agentEffort").cloned().unwrap_or_default();
+        merged.insert("agentChatgptEffort".into(), effort);
+    }
     let on = merged.get("agentEnabled").and_then(Value::as_bool) == Some(true);
     merged.insert("agentEnabled".into(), json!(on));
     for (key, words, otherwise) in [
         ("agentAi", &["claude", "chatgpt", "other"][..], "claude"),
         ("agentModel", &["haiku", "sonnet", "opus"], "sonnet"),
-        ("agentEffort", &["", "low", "medium", "high", "xhigh", "max"], ""),
+        ("agentEffort", &AI_EFFORTS, ""),
+        ("agentChatgptEffort", &AI_EFFORTS, ""),
+        ("agentOpenaiEffort", &AI_EFFORTS, ""),
+        ("agentAccess", &["plan", "key"], "plan"),
+        ("agentChatgptAccess", &["plan", "key"], "plan"),
         ("agentSight", &["app", "screen"], "app"),
         ("agentAppsMode", &["any", "listed"], "listed"),
         ("agentSend", &["ask", "never"], "never"),
@@ -926,14 +985,24 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
             merged.insert(key.into(), json!(otherwise));
         }
     }
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame"] {
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame", "agentMemory"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
-    for key in ["agentProvider", "agentCommand"] {
+    for key in ["agentCommand", "agentChatgptModel", "agentOpenaiModel"] {
         let v = js_string(merged.get(key)).trim().chars().take(400).collect::<String>();
         merged.insert(key.into(), json!(v));
     }
+    let ais = own_ais(merged, s);
+    merged.remove("agentProvider");
+    let chosen = js_string(merged.get("agentAiId"));
+    if !ais.iter().any(|a| a["id"] == chosen.as_str()) {
+        let first = ais.first().map(|a| a["id"].clone()).unwrap_or_else(|| json!(""));
+        merged.insert("agentAiId".into(), first);
+    }
+    merged.insert("agentAis".into(), Value::Array(ais));
+    let notes = crate::agent::notes_in(merged.get("agentNotes"));
+    merged.insert("agentNotes".into(), json!(notes));
     for key in ["agentApps", "agentBlockedApps"] {
         let mut names: Vec<String> = Vec::new();
         for v in merged.get(key).and_then(Value::as_array).into_iter().flatten() {
@@ -1143,6 +1212,34 @@ pub fn eleven_key() -> Option<String> {
 /// a local network do not, so `None` here is an ordinary state and not a fault.
 pub fn server_key() -> Option<String> {
     env_var("SPALEVOICE_SERVER_KEY")
+}
+
+/// Where the key for an AI of AI control is kept: `claude`, `chatgpt`, or the
+/// id of one of the person's own.
+fn agent_slot(who: &str) -> Option<String> {
+    match who {
+        "claude" | "chatgpt" => Some(format!("SPALEVOICE_AI_KEY_{}", who.to_ascii_uppercase())),
+        _ => valid_server_id(who).then(|| format!("SPALEVOICE_OWN_AI_KEY_{}", who.to_ascii_uppercase())),
+    }
+}
+
+pub fn agent_key(who: &str) -> Option<String> {
+    env_var(&agent_slot(who)?)
+}
+
+/// An empty key takes the saved one away. A key is one line of .env, so a
+/// line break that was copied along with it ends it.
+pub fn set_agent_key(who: &str, key: &str) {
+    if let Some(slot) = agent_slot(who) {
+        upsert_user_env(&slot, key.trim().lines().next().unwrap_or("").trim());
+    }
+}
+
+/// Which AIs have a key saved. Names only, never a key.
+pub fn agent_keys() -> Vec<String> {
+    let s = load_settings(false);
+    let own = s.get("agentAis").and_then(Value::as_array).into_iter().flatten().filter_map(|a| a["id"].as_str());
+    ["claude", "chatgpt"].into_iter().chain(own).filter(|w| agent_key(w).is_some()).map(str::to_string).collect()
 }
 
 /// The selected transcription model.
@@ -2093,7 +2190,7 @@ mod tests {
         let wire = serde_json::to_string(&migrate(&json!({}))).unwrap_or_default();
         for name in [
             "OPENAI_API_KEY", "ELEVENLABS_API_KEY", "SPALEVOICE_SERVER_KEY", "apiKey", "elevenKey",
-            "serverKey", "sk-",
+            "serverKey", "sk-", "AI_KEY",
         ] {
             assert!(!wire.contains(name), "{name} lives in .env only, never in config.json");
         }
@@ -2396,6 +2493,32 @@ mod profile_tests {
     }
 
     #[test]
+    fn what_was_chosen_before_each_ai_had_its_own_is_kept() {
+        let s = migrate(&json!({ "agentAi": "chatgpt", "agentEffort": "low", "agentProvider": "gemini:gemini-x:1" }));
+        assert_eq!(s["agentChatgptEffort"], json!("low"));
+        assert_eq!(s["agentEffort"], json!("low"));
+        assert_eq!(s["agentAis"], json!([{ "id": "a1", "name": "", "maker": "gemini", "model": "gemini-x:1", "effort": "low", "address": "" }]));
+        assert_eq!(s["agentAiId"], json!("a1"));
+        assert!(s.get("agentProvider").is_none());
+        // From here on they are apart, and a list that was emptied stays empty.
+        let mut s = s;
+        s["agentEffort"] = json!("max");
+        s["agentAis"] = json!([]);
+        let s = migrate(&s);
+        assert_eq!(s["agentChatgptEffort"], json!("low"));
+        assert_eq!((&s["agentAis"], &s["agentAiId"]), (&json!([]), &json!("")));
+    }
+
+    #[test]
+    fn every_ai_has_a_place_of_its_own_for_its_key() {
+        let slots: Vec<_> = ["claude", "chatgpt", "ab12"].iter().map(|w| agent_slot(w).unwrap()).collect();
+        assert_eq!(slots, ["SPALEVOICE_AI_KEY_CLAUDE", "SPALEVOICE_AI_KEY_CHATGPT", "SPALEVOICE_OWN_AI_KEY_AB12"]);
+        for bad in ["", "../x", "A B", "x=y"] {
+            assert_eq!(agent_slot(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_damaged_ai_control_setting_falls_to_the_careful_side() {
         let s = migrate(&json!({
             "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
@@ -2410,6 +2533,7 @@ mod profile_tests {
         assert_eq!(s["agentSight"], json!("app"));
         assert_eq!(s["agentSwitch"], json!(false));
         assert_eq!(s["agentEffort"], json!(""));
+        assert_eq!(s["agentChatgptEffort"], json!(""));
         assert_eq!(s["agentPictures"], json!(false));
         assert_eq!(s["agentType"], json!(false));
         assert_eq!(s["agentMaxMinutes"], json!(2));
@@ -2418,6 +2542,18 @@ mod profile_tests {
         assert_eq!(s["agentPause"], json!(2));
         assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
         assert_eq!(s["agentApps"], json!([]));
+        let s = migrate(&json!({
+            "agentAccess": "free", "agentMemory": 1, "agentNotes": ["  a  ", 5, "", "a", "b"], "agentAiId": "gone",
+            "agentAis": [
+                { "id": "ab12", "name": " Home ", "maker": "ollama", "model": "qwen", "effort": "most" },
+                { "id": "ab12", "maker": "gemini" }, { "id": "../x", "maker": "gemini" }, { "id": "cd", "maker": "evil" }, 7,
+            ],
+        }));
+        assert_eq!(s["agentAccess"], json!("plan"));
+        assert_eq!(s["agentMemory"], json!(false));
+        assert_eq!(s["agentNotes"], json!(["a", "b"]));
+        assert_eq!(s["agentAis"], json!([{ "id": "ab12", "name": "Home", "maker": "ollama", "model": "qwen", "effort": "", "address": "" }]));
+        assert_eq!(s["agentAiId"], json!("ab12"));
         // An emptied never-list stays empty: it is the person's.
         assert_eq!(migrate(&json!({ "agentBlockedApps": [] }))["agentBlockedApps"], json!([]));
     }

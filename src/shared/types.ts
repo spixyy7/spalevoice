@@ -287,6 +287,33 @@ export interface AgentCheck {
   why?: string;
 }
 
+export type AgentEffort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** One of the person's own AIs. Its key is the host's to keep, by `id`. */
+export interface OwnAi {
+  id: string;
+  name: string;
+  /** As Freefall names it: `gemini`, `openrouter`, `ollama`… */
+  maker: string;
+  model: string;
+  effort: AgentEffort;
+  /** Where the server is, for an AI that runs on one's own. */
+  address: string;
+}
+
+export interface AgentModel {
+  id: string;
+  name: string;
+  about?: string;
+  efforts?: string[];
+}
+
+export interface AgentModels {
+  ok: boolean;
+  why?: string;
+  models?: AgentModel[];
+}
+
 /** What AI control's pill shows. */
 export interface AgentPlate {
   phase: '' | 'starting' | 'listening' | 'thinking' | 'working' | 'question' | 'done' | 'failed' | 'stopped' | 'note';
@@ -312,7 +339,8 @@ export interface AgentPlate {
   after: '' | 'done' | 'failed' | 'stopped' | 'note';
   /** How many requests have ended. A new number is a new reply. */
   ends: number;
-  question: { id: string; what: string; seconds: number } | null;
+  /** `say`: the two words it can be answered with, while the microphone is open. */
+  question: { id: string; what: string; seconds: number; say?: [string, string] } | null;
 }
 
 export interface UserSettings {
@@ -406,16 +434,29 @@ export interface UserSettings {
   // Freefall. Off unless switched on. The lists hold program names ("Excel").
   agentEnabled: boolean;
   agentAi: 'claude' | 'chatgpt' | 'other';
-  /** Claude's model. */
+  // Each AI keeps its own choices while another one is in use. An effort is
+  // how long it thinks; '' leaves it to the AI. `plan` is what the AI's own
+  // program is signed in with, `key` an API key, which the host keeps.
   agentModel: 'haiku' | 'sonnet' | 'opus';
-  /** How long the AI thinks; '' leaves it to the AI. */
-  agentEffort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  agentEffort: AgentEffort;
+  agentAccess: 'plan' | 'key';
+  agentChatgptAccess: 'plan' | 'key';
+  /** ChatGPT's model on the plan; '' leaves it to the plan. */
+  agentChatgptModel: string;
+  agentChatgptEffort: AgentEffort;
+  /** And with a key. */
+  agentOpenaiModel: string;
+  agentOpenaiEffort: AgentEffort;
+  /** The person's own AIs, and the one of them that is in use. */
+  agentAis: OwnAi[];
+  agentAiId: string;
+  /** May it keep notes, and what is in them. */
+  agentMemory: boolean;
+  agentNotes: string[];
   /** Keep listening after a request, for the next one. */
   agentTalk: boolean;
   /** The quiet, in seconds, after which what was said is a whole request. */
   agentPause: number;
-  /** `maker:model`, when `agentAi` is `other`. */
-  agentProvider: string;
   /** Where Freefall is, when it is not where a terminal finds it. */
   agentCommand: string;
   /** Only the app it is in, or everything on the screen around it. */
@@ -637,6 +678,15 @@ export interface SpaleVoiceApi {
 
   // AI control
   agentCheck: () => Promise<AgentCheck>;
+  /** The models there are: ChatGPT's (`who: 'chatgpt'`), or a maker's. `key` is
+   *  one that is typed but not saved yet. */
+  agentModels: (of: { who: string; access?: string; maker?: string; address?: string }, key?: string) => Promise<AgentModels>;
+  /** Opens the AI's own sign-in page in the browser and waits for it. */
+  agentSignIn: (who: string) => Promise<AgentCheck>;
+  /** Which AIs have a key saved: `claude`, `chatgpt`, or the id of an own one. */
+  agentKeys: () => Promise<string[]>;
+  /** An empty key takes the saved one away. */
+  setAgentKey: (who: string, key: string) => Promise<{ ok: boolean }>;
   /** The programs that have a window open now. */
   agentApps: () => Promise<string[]>;
   onAgentState: (cb: (plate: AgentPlate) => void) => () => void;

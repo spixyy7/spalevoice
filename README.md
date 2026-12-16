@@ -125,7 +125,7 @@ shortcuts, added with **Add shortcut**, and any of them works.
 Off until you switch it on in Settings → AI control. Then press **Ctrl+Alt+J** in
 an app, say what you want done, and press it again. An AI does it in that app, or
 goes to the one you name, and answers in a sentence. A pill at the top middle of
-the screen shows what is going on: listening, thinking, working, a question with **No** and **Allow** and the
+the screen shows what is going on: listening, thinking, working, a question with **Decline** and **Allow** and the
 seconds left to answer (silence is a no), and the reply. Its square stops
 everything, and so does **Esc** pressed twice.
 
@@ -135,9 +135,12 @@ With **Keep listening** on you press the shortcut once and just talk:
   the AI does what you said, in the app that is in front then, and listens again.
   What you say while it works waits its turn.
 - On its own, the word "stop" stops what is running (so do "stani", "prekini",
-  "停止" and a few more), "allow" and "no" answer a question, and "stop listening"
-  ends it. So do the shortcut pressed again, the ✕ on the pill and five quiet
+  "停止" and a few more), and "stop listening" ends it. So do the shortcut pressed again, the ✕ on the pill and five quiet
   minutes. A dictation takes the microphone over and ends it too.
+- A question can be answered out loud: "allow", or "decline" ("dozvoli" and
+  "odbij" where Serbian is recognised, "允许" and "不允许" in Chinese). A plain "yes"
+  or a greeting is not an allow. An answer in the first two seconds is not taken:
+  it was said before the question could be read.
 - The letter on the pill lights up while you are being heard.
 
 Whenever it listens, the microphone on the pill mutes it, and so does
@@ -149,12 +152,27 @@ program that does the seeing and pressing, in a version that has `freefall talk`
 **The published Freefall does not have that command yet**, so for now this works
 only with a build that has it. **Check** on the page says what is missing.
 
-- **Which AI**: Claude (through Claude Code, on the plan you are signed in with),
-  ChatGPT (through Codex, the same way), or any other that Freefall knows, with
-  its key kept in Freefall.
-- **Thinking effort**: how long the AI thinks, from *Low* to *Max*, or *Auto*.
-  More helps with harder requests; it is slower and uses more of your plan. Max is
-  Claude's alone, and not every other AI has such a setting.
+- **Which AI**: Claude, ChatGPT, or one of **My AIs**. Each keeps its own model,
+  thinking effort and key, and finds them as you left them when you come back to it.
+  - **Claude** and **ChatGPT** run on *your plan* or on an *API key*. On a plan the
+    work is done by Claude Code or Codex, which have to be installed; **Sign in**
+    opens their own sign-in page in your browser, and SpaleVoice sees nothing of it.
+    ChatGPT's list of models is the one your plan has. With a key you pay by use;
+    ChatGPT then does not need Codex, and Claude still needs Claude Code.
+  - **My AIs** is a list you fill yourself: as many as you like, each with a name, the
+    maker (Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, Vercel AI Gateway, Ollama,
+    LM Studio, or your own server in OpenAI's format), a model and a key. The pencil
+    renames or changes one, the bin removes it, and a click puts it in use. A server
+    that is not on this computer needs an `https://` address, because pictures of the
+    screen go there. A model that cannot look at pictures works badly here.
+- **Thinking effort**: how long the AI thinks, from *Low* to *Max*, or *Auto*. More
+  helps with harder requests; it is slower and uses more of your plan or money. How
+  far it goes depends on the AI and the model, and some have no such setting.
+- **What it remembers**: say "remember that…" (who somebody is, how you want something
+  done) and it keeps a note and uses it the next time; "forget…" takes one away. The
+  notes are a list on the page, to read, change, add to and remove. When it wants to
+  keep something you did not ask for, the pill shows the note and asks first, because
+  the idea can come from something on the screen.
 - **How much of the screen**: *One app* shows it only the app it is in. *Whole
   screen* shows it everything on the screen that app is on, other windows and
   notifications included. Either way it presses and types in one app at a time.
@@ -246,7 +264,7 @@ ours. What it sends, it sends only to the places below.
   downloaded exists, and fetches it if so.
 - **AI control**, when you switch it on and only after its own shortcut: your words
   are recognised the same way as dictation, and then go to the AI you picked
-  there, together with what the app it works in shows: the names and contents of its
+  there, together with its notes (*What it remembers*) and what the app it works in shows: the names and contents of its
   controls and, unless you switch pictures off, pictures of it. With *Keep
   listening* the microphone stays open until you end it or mute it: the quiet stays
   on this computer, and everything that sounds like speech is recognised and sent
@@ -255,12 +273,17 @@ ours. What it sends, it sends only to the places below.
   everything on that screen, without the apps your lists keep out. When it asks for
   an app that is not found, or for the one it is in already, it gets the names of
   the open apps it may use. The request and the reply are not put in History, and
-  the log has only their length and the names of the apps it was in.
+  the log has only their length and the names of the apps it was in. **Check** asks
+  Claude Code or Codex whether it is signed in, or the AI's maker whether your key
+  works; the list of models comes from the same place. A short answer to a question
+  is sent to be recognised with a recording of the question in front of it, which
+  is how "allow" is told apart from "hello".
 - The search for models already on your computer only reads your drives. Nothing
   about them is sent.
 - Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer, each saved
-  server's key on a line of its own. They are never shown to the interface and
-  never written to the settings file.
+  server's and each AI's key on a line of its own. They are never shown to the
+  interface and never written to the settings file. AI control's key is handed only
+  to the program that talks to that AI. The notes are in the settings file.
 - Settings, history and the spend counter live in `%APPDATA%\spalevoice`.
 - A log, `boot.log` in the same folder, records what the app did, including the
   title of each window it typed into, and any crash. It stays on your computer.

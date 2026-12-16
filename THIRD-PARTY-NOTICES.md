@@ -20,6 +20,7 @@ Apache-2.0 ones also require a copy of the licence with a distribution.
 | [React](https://github.com/facebook/react) + React DOM | MIT | every window's interface |
 | [lucide-react](https://github.com/lucide-icons/lucide) | ISC | icons |
 | [Freefall](https://github.com/walidboulanouar/freefall) | MIT, © 2026 Freefall contributors | the look of AI control's pill (measures, colours and springs of its Mac app). The program itself is not included |
+| [Piper](https://github.com/rhasspy/piper) voice `en_US-ljspeech` | trained on the [LJ Speech dataset](https://keithito.com/LJ-Speech-Dataset/), public domain | it spoke the one sentence in `src-tauri/assets/allow-or-decline.wav`. Neither Piper nor the voice is included |
 | [UI SFX](https://github.com/romainsimon/uisfx) "minimal" and "zen" sounds | CC0 1.0 (public domain) | the Minimal and Zen cue sounds, in `src/renderer/public/sounds` |
 | [Vite](https://github.com/vitejs/vite) | MIT | building the interface (build-time only) |
 | [TypeScript](https://github.com/microsoft/TypeScript) | Apache-2.0 | build-time only |

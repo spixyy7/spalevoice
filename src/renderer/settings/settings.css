@@ -1802,7 +1802,27 @@ ol.sv-mp-steps {
 .sv-check-line > svg { vertical-align: -2px; margin-right: 2px; }
 .sv-check-line.fault { color: var(--sv-over-ink); }
 .sv-row-label > .sv-nav-tag { margin-left: 8px; font-weight: 500; }
-.sv-row.stacked .sv-agent-model > .sv-fill-label { min-width: 0; }
-.sv-row.stacked .sv-agent-model > .sv-seg { flex: none; width: auto; }
+/* What belongs to the chosen AI: its name column is the server fields'. */
+.sv-ai { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.sv-ai > .sv-mp-srvlist { margin-top: 0; }
+.sv-ai-line { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.sv-ai-name { flex: none; width: 92px; font-size: 12.5px; color: var(--sv-ink-dim); }
+.sv-ai-what { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.sv-row.stacked .sv-ai-what > .sv-seg { flex: none; width: auto; }
+.sv-ai-note { min-width: 0; font-size: 12px; color: var(--sv-ink-faint); }
+.sv-ai-about { margin: -4px 0 0 104px; font-size: 12px; line-height: 1.45; color: var(--sv-ink-faint); }
+.sv-ai-what > .sv-btn { flex: none; }
+.sv-ai-add { align-self: flex-start; }
+.sv-note { padding-left: 10px; }
+.sv-note > .sv-input { flex: 1 1 auto; min-width: 0; }
+.sv-note-text { flex: 1 1 auto; min-width: 0; padding: 4px 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.sv-note-add { display: flex; gap: 8px; }
+.sv-note-add > .sv-input { flex: 1 1 auto; min-width: 0; }
+.sv-note-add > .sv-btn { flex: none; }
+@media (max-width: 600px) {
+  .sv-ai-line { flex-direction: column; align-items: stretch; gap: 5px; }
+  .sv-ai-what { flex-wrap: wrap; }
+  .sv-ai-about { margin-left: 0; }
+}
 .sv-agent-note { padding: 12px 0 14px; border-top: 1px solid var(--sv-rule-soft); }
 @media (max-width: 680px) { .sv-nav-item > .sv-nav-tag { display: none; } }
