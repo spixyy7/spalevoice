@@ -1775,3 +1775,32 @@ ol.sv-mp-steps {
   .sv-lp-glide { transition: opacity 0s; }
   .sv-lp-scroll { transition: none; }
 }
+/* ── AI control ───────────────────────────────────────────────────────────── */
+.sv-nav-tag {
+  margin-left: auto;
+  font-family: var(--sv-font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--sv-ink-faint);
+}
+.sv-apps { display: flex; flex-direction: column; gap: 7px; }
+.sv-apps-open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--sv-ink-dim);
+}
+.sv-apps-open > span { color: var(--sv-ink-faint); }
+.sv-apps-open > .sv-link:hover { color: var(--sv-ink); text-decoration: underline; text-underline-offset: 2px; }
+.sv-check { display: flex; align-items: center; gap: 12px; }
+.sv-check > .sv-btn { flex: none; }
+.sv-check-line { font-size: 12.5px; line-height: 1.45; color: var(--sv-ink-dim); }
+.sv-check-line > svg { vertical-align: -2px; margin-right: 2px; }
+.sv-check-line.fault { color: var(--sv-over-ink); }
+.sv-row-label > .sv-nav-tag { margin-left: 8px; font-weight: 500; }
+.sv-row.stacked .sv-agent-model > .sv-fill-label { min-width: 0; }
+.sv-row.stacked .sv-agent-model > .sv-seg { flex: none; width: auto; }
+.sv-agent-note { padding: 12px 0 14px; border-top: 1px solid var(--sv-rule-soft); }
+@media (max-width: 680px) { .sv-nav-item > .sv-nav-tag { display: none; } }

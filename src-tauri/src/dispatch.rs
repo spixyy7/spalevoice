@@ -93,6 +93,9 @@ pub fn dispatch(
             if crate::relay::cancelled() {
                 crate::logline("[cancel] dropped a late segment");
                 json!({ "ok": true })
+            } else if crate::relay::for_agent() {
+                crate::agent::hear(&s(args, 0));
+                json!({ "ok": true })
             } else {
                 let text = s(args, 0);
                 let mode = output_mode();
@@ -112,6 +115,8 @@ pub fn dispatch(
             if crate::relay::cancelled() {
                 crate::logline("[cancel] session closed");
                 crate::relay::set_recording(app, false);
+            } else if crate::relay::for_agent() {
+                crate::agent::finish(app);
             } else {
                 apply_finish(app, crate::output::finish(&output_mode()));
             }
@@ -138,13 +143,20 @@ pub fn dispatch(
                 "[engine] state -> {}",
                 state.get("state").and_then(Value::as_str).unwrap_or("?")
             ));
-            // The pill is native and draws its own state.
-            if let Some(s) = state.get("state").and_then(Value::as_str) {
-                crate::bubble::voice_state(s);
+            // First, because it says whose recording this is.
+            let now = state.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+            crate::relay::set_recording(app, now == "recording");
+            // The pill is native and draws its own state. A request to the AI
+            // has another one, at the top of the screen.
+            if crate::relay::asked_for_agent() {
+                crate::bubble::voice_state("idle");
+                if now == "error" {
+                    crate::agent::not_heard(app);
+                }
+            } else if !now.is_empty() {
+                crate::bubble::voice_state(&now);
             }
-            let recording = state.get("state").and_then(Value::as_str) == Some("recording");
             crate::relay::broadcast_voice_state(app, state);
-            crate::relay::set_recording(app, recording);
             crate::tray::refresh(app);
             Value::Null
         }
@@ -389,6 +401,32 @@ pub fn dispatch(
         }
         "popupDismiss" => {
             crate::panels::close_popup(app);
+            Value::Null
+        }
+
+        // ── AI control ────────────────────────────────────────────────────────
+        // `agentCheck` starts Freefall once and waits for its answer, which is
+        // why it is its own call.
+        "agentCheck" => crate::agent::check(),
+        "agentApps" => json!(crate::agent::open_apps()),
+        "agentState" => crate::agent::plate_state(),
+        "agentAnswer" => {
+            crate::agent::answer(app, &s(args, 0), b(args, 1));
+            Value::Null
+        }
+        "agentStop" => {
+            crate::agent::stop(app);
+            Value::Null
+        }
+        "agentDismiss" => {
+            crate::agent::dismiss(app);
+            Value::Null
+        }
+        // Where the pill is drawn, as [x, y, w, h] in CSS pixels.
+        "agentArea" => {
+            let rects: Vec<[f64; 4]> =
+                args.first().and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            crate::panels::cut_agent(app, &rects);
             Value::Null
         }
 
@@ -721,7 +759,8 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
             "[transcribe] ok: {} chars, {use_lang}",
             processed.chars().count()
         ));
-        if settings.get("saveHistory").and_then(Value::as_bool) != Some(false) {
+        // History is what was dictated; a request to the AI was not.
+        if settings.get("saveHistory").and_then(Value::as_bool) != Some(false) && !crate::relay::for_agent() {
             crate::services::add_history(&processed, &use_lang);
         }
     }
@@ -845,6 +884,8 @@ fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
         || changed("hotkeyToggleCloud")
         || changed("hotkeyPauseResume")
         || changed("hotkeyCancel")
+        || changed("hotkeyAgent")
+        || changed("agentEnabled")
         || changed("recordingMode")
     {
         crate::relay::end_suspension();
@@ -879,6 +920,10 @@ fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
         // cannot repaint an open popup — it is thrown away instead and rebuilt
         // on the next transcript.
         crate::panels::close_popup(app);
+        crate::panels::close_agent(app);
+    }
+    if after.as_object().is_some_and(|m| m.keys().any(|k| k.starts_with("agent") && changed(k))) {
+        crate::agent::settings_changed(app);
     }
     if changed("showTray") || changed("startMinimized") {
         crate::tray::apply(app);

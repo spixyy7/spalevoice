@@ -681,6 +681,11 @@ fn target() -> Option<Target> {
     t.captured.clone().or_else(|| t.last_external.clone())
 }
 
+/// The window a session was started against, for finding the program it is.
+pub fn target_hwnd() -> Option<isize> {
+    target().map(|t| t.hwnd)
+}
+
 /// Is the window in front still the one we have been typing into?
 ///
 /// Asked before a cancel takes text back out, because backspaces sent into the

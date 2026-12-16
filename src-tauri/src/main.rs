@@ -29,6 +29,7 @@
 //! ones — see `core.rs`. Both builds read each other's state, which is what
 //! makes this port testable against the real thing.
 
+mod agent;
 mod boot;
 mod bridge;
 mod bubble;

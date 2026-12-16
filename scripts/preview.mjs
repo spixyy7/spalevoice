@@ -1,5 +1,5 @@
 // ─── Look at a window without launching the app ───────────────────────────────
-// The five surfaces all come out of one renderer bundle, picked by ?role=. That
+// The surfaces all come out of one renderer bundle, picked by ?role=. That
 // bundle is ES modules, which will not load over file://, and every surface
 // expects the `window.spaleVoice` bridge the preload normally installs — so this
 // serves src-tauri/dist over http and injects a mock bridge before the app boots.
@@ -59,7 +59,11 @@ const MOCK = `
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
-    hotkeyCancel: ['Escape'],
+    hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'],
+    agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentProvider: '', agentCommand: '',
+    agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
+    agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
+    agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentMaxMinutes: 2,
     hotkeyProfiles: [{ id: 'p1', name: '', hotkeys: {} }], hotkeyProfileId: 'p1',
     cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
@@ -168,6 +172,19 @@ const MOCK = `
     // main.tsx asks the bridge which surface to mount — NOT the query string.
     // Returning anything else (a promise, undefined) mounts nothing at all.
     role: () => new URLSearchParams(location.search).get('role') || 'engine',
+    // AI control. ?check=<code> answers the check with that code; ?plate=listening|
+    // thinking|working|question|done|failed|note|stopped paints the pill (role "agent").
+    agentCheck: async () => { const why = qs.get('check'); return why ? { ok: false, why } : { ok: true }; },
+    agentApps: async () => ['Excel', 'explorer', 'firefox', 'Spotify'],
+    agentState: async () => {
+      const phase = qs.get('plate') || 'thinking';
+      return {
+        phase, app: 'Excel', heard: phase === 'note' ? '' : 'put the total of column B under the table and send it to Ana',
+        text: phase === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
+        why: phase === 'note' ? 'blocked' : phase === 'failed' ? (qs.get('why') || 'time') : '',
+        question: phase === 'question' ? { id: 'q1', what: 'press button "Send"', seconds: 60 } : null,
+      };
+    },
     // ?loading=1 holds the read open so the loading plate can be photographed.
     getSettings: async () => {
       if (new URLSearchParams(location.search).get('loading') === '1') await new Promise(() => {});
@@ -206,7 +223,7 @@ const MOCK = `
     setHotkey: async (list, key = 'hotkeyToggleRecord') => { settings[key] = list; return { ok: true }; },
     // The host's profile rules, enough of them to drive the tabs.
     hotkeyProfile: async (op, id = '', name = '') => {
-      const keys = ['hotkeyToggleRecord', 'hotkeyToggleCloud', 'hotkeyPauseResume', 'hotkeyCancel'];
+      const keys = ['hotkeyToggleRecord', 'hotkeyToggleCloud', 'hotkeyPauseResume', 'hotkeyCancel', 'hotkeyAgent'];
       const live = () => Object.fromEntries(keys.map((k) => [k, [...settings[k]]]));
       const load = (p) => keys.forEach((k) => { settings[k] = [...(p.hotkeys?.[k] ?? (k === 'hotkeyCancel' ? ['Escape'] : []))]; });
       const list = settings.hotkeyProfiles;

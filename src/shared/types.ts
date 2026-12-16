@@ -86,7 +86,7 @@ export interface PublicConfig {
 }
 
 /** The window-role query param: ?role=engine|bubble|settings|popup|splash|… */
-export type WindowRole = 'engine' | 'bubble' | 'settings' | 'popup' | 'splash' | 'onboarding';
+export type WindowRole = 'engine' | 'bubble' | 'settings' | 'popup' | 'agent' | 'splash' | 'onboarding';
 
 /** What the launch splash is waiting on. Reported honestly — it never shows
  *  progress the app hasn't actually made.
@@ -273,7 +273,28 @@ export interface HotkeyProfile {
     hotkeyToggleCloud: string[];
     hotkeyPauseResume: string[];
     hotkeyCancel: string[];
+    hotkeyAgent?: string[];
   };
+}
+
+/** Is Freefall here and the chosen AI signed in? `why` is a code. */
+export interface AgentCheck {
+  ok: boolean;
+  why?: string;
+}
+
+/** What AI control's pill shows. */
+export interface AgentPlate {
+  phase: '' | 'starting' | 'listening' | 'thinking' | 'working' | 'question' | 'done' | 'failed' | 'stopped' | 'note';
+  /** The program the AI is using, by its file name. */
+  app: string;
+  /** What was understood. */
+  heard: string;
+  /** The reply, when `phase` is `done`. */
+  text: string;
+  /** A code, or a program's own words, when it failed or was refused. */
+  why: string;
+  question: { id: string; what: string; seconds: number } | null;
 }
 
 export interface UserSettings {
@@ -352,10 +373,36 @@ export interface UserSettings {
    *  held ONLY while recording — it defaults to Escape, and a global Escape the
    *  rest of the time would eat every dialog the person tries to close. */
   hotkeyCancel: string[];
-  /** Named sets of the four shortcut lists above. The lists above are the
+  /** AI control: listen for a request. Held only while that is on. */
+  hotkeyAgent: string[];
+  /** Named sets of the five shortcut lists above. The lists above are the
    *  active profile's; its entry here is kept up to date by the host. */
   hotkeyProfiles: HotkeyProfile[];
   hotkeyProfileId: string;
+
+  // ── AI control ──
+  // A spoken request carried out in the app in front, by an AI, through
+  // Freefall. Off unless switched on. The lists hold program names ("Excel").
+  agentEnabled: boolean;
+  agentAi: 'claude' | 'chatgpt' | 'other';
+  /** Claude's model. */
+  agentModel: 'haiku' | 'sonnet' | 'opus';
+  /** `maker:model`, when `agentAi` is `other`. */
+  agentProvider: string;
+  /** Where Freefall is, when it is not where a terminal finds it. */
+  agentCommand: string;
+  agentAppsMode: 'any' | 'listed';
+  agentApps: string[];
+  agentBlockedApps: string[];
+  agentPictures: boolean;
+  agentPress: boolean;
+  agentType: boolean;
+  agentKeys: boolean;
+  agentScroll: boolean;
+  agentSend: 'ask' | 'never';
+  agentDelete: 'ask' | 'never';
+  agentPay: 'ask' | 'never';
+  agentMaxMinutes: number;
 
   // ── History ──
   saveHistory: boolean;
@@ -463,7 +510,7 @@ export interface SpaleVoiceApi {
    *  there is nothing to check it against until then. */
   setHotkey: (
     accelerators: string[],
-    key?: 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume',
+    key?: 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyAgent',
   ) => Promise<{ ok: boolean; error?: string }>;
   /** Let go of every hotkey while a shortcut field listens (true), and take
    *  them back (false). The host takes them back on its own after 30 s. */
@@ -546,6 +593,21 @@ export interface SpaleVoiceApi {
   popupCopy: (text: string) => void;
   popupInsert: (text: string) => void;
   popupDismiss: () => void;
+
+  // AI control
+  agentCheck: () => Promise<AgentCheck>;
+  /** The programs that have a window open now. */
+  agentApps: () => Promise<string[]>;
+  onAgentState: (cb: (plate: AgentPlate) => void) => () => void;
+  /** How loud the voice is, 0 to 1, while a request is being spoken. */
+  onAgentLevel: (cb: (level: number) => void) => () => void;
+  agentState: () => Promise<AgentPlate>;
+  /** The rectangles ([x, y, w, h]) the pill is drawn in; the rest of its
+   *  window takes no clicks. */
+  agentArea: (rects: number[][]) => void;
+  agentAnswer: (id: string, yes: boolean) => void;
+  agentStop: () => void;
+  agentDismiss: () => void;
 
   /** Told by the engine window, which is the only one always alive and the
    *  only place the browser's online/offline events exist. */

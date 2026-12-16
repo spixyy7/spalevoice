@@ -1,6 +1,6 @@
 [package]
 name = "spalevoice-shell"
-version = "1.15.33"
+version = "1.16.0"
 edition = "2021"
 license = "MIT"
 
@@ -72,6 +72,8 @@ windows = { version = "0.62", features = [
     # The native bubble: GetDpiForWindow, GetModuleHandleW for its window class.
     "Win32_UI_HiDpi",
     "Win32_System_LibraryLoader",
+    # AI control: the helper and everything it starts, in one job that ends with us.
+    "Win32_System_JobObjects",
     # The clipboard, saved and restored around every paste.
     "Win32_System_DataExchange",
     "Win32_System_Memory",

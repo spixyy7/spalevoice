@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, RotateCcw, Trash2, Copy, Check, Power, Search, X,
-  Home, Mic, Type, Boxes, Keyboard, CircleDot, History, Settings, Square, Play, KeyRound, Plus,
+  Home, Mic, Type, Boxes, Keyboard, CircleDot, History, Settings, Square, Play, KeyRound, Plus, MousePointerClick,
   type LucideIcon,
 } from 'lucide-react';
 import { Section, Row, Switch, SwitchRow, Segmented, Slider, SearchProvider } from './controls';
@@ -19,6 +19,7 @@ import { t, UI_LANGS, UI_LANG_ENDONYM, type UiLang } from '../../shared/i18n';
 import { isLocalModel, isServerModel, serverLabel } from '../../shared/models';
 import { AUTO, effectiveLang, langName } from '../../shared/languages';
 import { LanguagePicker } from './LanguagePicker';
+import { AgentPage } from './AgentPage';
 import {
   mouseAccelerator, mouseAcceleratorProblem, mouseButtonFromEvent, prettyAccelerator as prettyAccel,
   sameAccelerator, sameKeys, withPresses, pressesOf, PRESS_WINDOW_MS,
@@ -146,19 +147,20 @@ const cloudPositions = (lang: UiLang) => [
  *  find the microphone. (The list also named a "What's new" band that had been
  *  removed, so one of its items scrolled to nothing.)
  *
- *  Now it is eight pages and only one is on screen. Home is the page for the
+ *  Now it is nine pages and only one is on screen. Home is the page for the
  *  day-to-day: is it working, start it, which language, which microphone.
  *  Everything else is a page you visit on purpose. Search still reaches every
  *  setting from anywhere — a query shows the matching groups from all pages. */
-type PageId = 'home' | 'dictation' | 'text' | 'models' | 'shortcuts' | 'bubble' | 'history' | 'app';
+type PageId = 'home' | 'dictation' | 'text' | 'models' | 'shortcuts' | 'bubble' | 'agent' | 'history' | 'app';
 
-const PAGES: ReadonlyArray<{ id: PageId; label: string; icon: LucideIcon }> = [
+const PAGES: ReadonlyArray<{ id: PageId; label: string; icon: LucideIcon; test?: boolean }> = [
   { id: 'home', label: 'nav.home', icon: Home },
   { id: 'dictation', label: 'nav.dictation', icon: Mic },
   { id: 'text', label: 'nav.text', icon: Type },
   { id: 'models', label: 'nav.models', icon: Boxes },
   { id: 'shortcuts', label: 'nav.shortcuts', icon: Keyboard },
   { id: 'bubble', label: 'nav.bubble', icon: CircleDot },
+  { id: 'agent', label: 'nav.agent', icon: MousePointerClick, test: true },
   { id: 'history', label: 'nav.history', icon: History },
   { id: 'app', label: 'nav.app', icon: Settings },
 ];
@@ -405,13 +407,14 @@ const HotkeyField: React.FC<{
 // opens one more field under the rest. The × column is kept even where there
 // is nothing to remove, so the fields of every row stand in one line.
 
-type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel';
+type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel' | 'hotkeyAgent';
 
 const HOTKEY_LABEL: Record<HotkeyKey, string> = {
   hotkeyToggleRecord: 'settings.hotkey.record.label',
   hotkeyToggleCloud: 'settings.hotkey.bubble.label',
   hotkeyPauseResume: 'settings.hotkey.pause.label',
   hotkeyCancel: 'settings.hotkey.cancel.label',
+  hotkeyAgent: 'agent.on.label',
 };
 
 /** What a profile is called on its tab. */
@@ -903,10 +906,15 @@ export const SettingsApp: React.FC = () => {
   /** The shortcuts of one action, saved together. The three that are held all
    *  the time go through the host, which registers every one of them and puts
    *  the old list back if the OS refuses one; the cancel key is only held
-   *  while dictating, so it is saved as it is. Answers why it was refused. */
+   *  while dictating, and AI control's only while that is on, so those are
+   *  saved as they are. Answers why it was refused. */
   const setHotkeys = useCallback(async (key: HotkeyKey, next: string[]): Promise<string | null> => {
     if (key === 'hotkeyCancel') {
       await patch({ hotkeyCancel: next });
+      return null;
+    }
+    if (key === 'hotkeyAgent' && !settings?.agentEnabled) {
+      await patch({ hotkeyAgent: next });
       return null;
     }
     try {
@@ -918,7 +926,7 @@ export const SettingsApp: React.FC = () => {
       }
       return null;
     } catch { return t(uiLang, 'settings.hotkey.failed'); }
-  }, [flash, patch, uiLang]);
+  }, [flash, patch, uiLang, settings?.agentEnabled]);
 
   /** A change to the shortcut profiles. The host swaps the shortcuts in use
    *  and registers them; the settings it answers with are the new truth. */
@@ -1139,6 +1147,7 @@ export const SettingsApp: React.FC = () => {
               >
                 <p.icon size={16} aria-hidden="true" />
                 <span className="sv-nav-label">{label}</span>
+                {p.test && <span className="sv-nav-tag">{t(uiLang, 'agent.test')}</span>}
               </button>
             );
           })}
@@ -1623,6 +1632,16 @@ export const SettingsApp: React.FC = () => {
             </HotkeyList>
           </Row>
         </Section>
+        )}
+
+        {/* ══ AI CONTROL ═════════════════════════════════════════════════════ */}
+        {on('agent') && (
+          <AgentPage
+            lang={uiLang}
+            s={s}
+            patch={patch}
+            shortcut={<HotkeyList lang={uiLang} values={s.hotkeyAgent} usedBy={usedBy('hotkeyAgent')} onChange={(next) => setHotkeys('hotkeyAgent', next)} />}
+          />
         )}
 
         {/* ══ BUBBLE ═════════════════════════════════════════════════════════ */}

@@ -137,6 +137,9 @@
     onSplashPhase: 'splash:phase',
     // transcript popup
     onPopupText: 'popup:text',
+    // AI control's pill
+    onAgentState: 'agent:state',
+    onAgentLevel: 'agent:level',
     // local models
     onModelsChanged: 'models:changed',
     // first run

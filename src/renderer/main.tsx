@@ -4,11 +4,12 @@ import { BubbleApp } from './bubble/BubbleApp';
 import { EngineApp } from './engine/EngineApp';
 import { SettingsApp } from './settings/SettingsApp';
 import { PopupApp } from './popup/PopupApp';
+import { AgentApp } from './agent/AgentApp';
 import { SplashApp } from './splash/SplashApp';
 import { OnboardingApp } from './onboarding/OnboardingApp';
 import './styles/global.css';
 
-type Role = 'engine' | 'bubble' | 'settings' | 'popup' | 'splash' | 'onboarding';
+type Role = 'engine' | 'bubble' | 'settings' | 'popup' | 'agent' | 'splash' | 'onboarding';
 const role: Role = (window.spaleVoice?.role?.() as Role) ?? 'engine';
 
 // The bubble and splash windows are transparent — only their artwork shows.
@@ -28,6 +29,7 @@ function appFor(r: Role): React.ReactElement | null {
     case 'bubble': return <BubbleApp />;
     case 'settings': return <SettingsApp />;
     case 'popup': return <PopupApp />;
+    case 'agent': return <AgentApp />;
     case 'splash': return <SplashApp />;
     case 'onboarding': return <OnboardingApp />;
     case 'engine': return <EngineApp />;

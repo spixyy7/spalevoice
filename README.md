@@ -90,6 +90,8 @@ finds a setting by name.
 - **Shortcuts**: see below.
 - **Bubble**: the small floating button that shows what is happening. Size,
   screen, position, always on top, fade when idle.
+- **AI control** (a test, off by default): say what you want done and an AI does
+  it in the app in front. See below.
 - **History**: what you dictated, kept on this computer only, one line per entry
   (click to open it). Can be turned off.
 - **App**: interface language (English, Serbian, Chinese), theme, start at login,
@@ -99,7 +101,8 @@ finds a setting by name.
 ### Shortcuts
 
 There are four actions: **Start / Stop recording**, **Show / Hide bubble**,
-**Pause / Resume** and **Cancel what I am saying**. Each can have several
+**Pause / Resume** and **Cancel what I am saying**. AI control has its own, on its
+page, which works only while it is on. Each can have several
 shortcuts, added with **Add shortcut**, and any of them works.
 
 - A shortcut is a key combination with Ctrl, Alt or Shift, or a spare mouse
@@ -116,6 +119,36 @@ shortcuts, added with **Add shortcut**, and any of them works.
   deleted.
 - In hold-to-talk mode, holding the bubble or a mouse-button shortcut is a real
   hold: let go and the dictation ends. Keyboard shortcuts still toggle.
+
+### AI control (test)
+
+Off until you switch it on in Settings → AI control. Then press **Ctrl+Alt+J** in
+an app, say what you want done, and press it again. An AI does it in that app and
+answers in a sentence. A pill at the top middle of the screen shows what is going
+on: listening, thinking, working, a question with **No** and **Allow** and the
+seconds left to answer (silence is a no), and the reply. Its square stops
+everything, and so does **Esc** pressed twice.
+
+It needs [Freefall](https://github.com/walidboulanouar/freefall), a separate free
+program that does the seeing and pressing, in a version that has `freefall talk`.
+**The published Freefall does not have that command yet**, so for now this works
+only with a build that has it. **Check** on the page says what is missing.
+
+- **Which AI**: Claude (through Claude Code, on the plan you are signed in with),
+  ChatGPT (through Codex, the same way), or any other that Freefall knows, with
+  its key kept in Freefall.
+- **Where**: any app in front, or only the ones you list. The **never** list wins
+  over everything and starts with password managers and terminals.
+- **What it sees**: pictures of the app and its controls, or only the controls.
+  Never the rest of the screen.
+- **What it may do**: press, type, use keys and scroll, each on its own switch.
+- **Risky steps**: sending, deleting and paying are each *Ask me* or *Never*.
+  Paying starts as *Never*. Passwords and signing in are always left to you.
+- **Longest time** for one request: 1, 2 or 5 minutes.
+
+Risky steps are recognised by what a button is called, so a badly named one can
+slip past, and the AI can misunderstand you. Start with something small and stay
+at the computer.
 
 ### Your own server
 
@@ -184,6 +217,12 @@ ours. What it sends, it sends only to the places below.
   downloaded from their publishers (Hugging Face and GitHub) only when you ask.
   Once a day SpaleVoice asks those publishers whether a newer copy of what you
   downloaded exists, and fetches it if so.
+- **AI control**, when you switch it on and only after its own shortcut: your words
+  are recognised the same way as dictation, and then go to the AI you picked
+  there, together with what the app you are in shows: the names and contents of its
+  controls and, unless you switch pictures off, pictures of it. No other app and no
+  other part of the screen is included. The request and the reply are not put in
+  History, and the log has only their length and the name of the app.
 - The search for models already on your computer only reads your drives. Nothing
   about them is sent.
 - Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer, each saved
@@ -210,9 +249,12 @@ shortcut / bubble / tray ──► shell (Rust) ──► hidden engine window (
   `src-tauri/README.md` explains the parts WebView2 does not do on its own
   (microphone, a window that never takes focus, dragging frameless windows) and
   the installer.
+- `src-tauri/src/agent.rs` is AI control: it starts `freefall talk` for the app in
+  front, hands it the request and the limits, and ends it with everything it
+  started.
 - `src/renderer/` is the interface in React: the engine (microphone, voice
   detection, noise suppression), the bubble, Settings, the first-run setup, the
-  launch splash and the popup. Each window is the same bundle with a different
+  launch splash, the popup and AI control's pill. Each window is the same bundle with a different
   `?role=`.
 - `src/shared/` holds the types both sides agree on, the interface words in three
   languages, the model list and the shortcut rules.

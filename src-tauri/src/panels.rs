@@ -258,6 +258,129 @@ pub fn close_popup(app: &AppHandle) {
     }
 }
 
+// ─── AI control ──────────────────────────────────────────────────────────────
+
+pub const AGENT: &str = "agent";
+
+/// Room for the pill at its widest, the bubble under it, and their shadow. The
+/// pill is drawn inside and centred, so it can change size without the window
+/// moving, which would show as a jump.
+const AGENT_SIZE: (f64, f64) = (620.0, 250.0);
+
+/// Opening and closing come from several threads (the helper's lines, the key,
+/// a setting). Two openings at once made two windows with one name, and the one
+/// nobody could reach any more stayed on the screen.
+static AGENT_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A point on the screen the pill should open on.
+static AGENT_AT: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+
+pub fn place_agent(at: Option<(f64, f64)>) {
+    *AGENT_AT.lock().unwrap() = at;
+}
+
+/// AI control's pill, at the top middle of the screen the app is on.
+///
+/// IT NEVER TAKES THE KEYBOARD. It opens while the person may be typing in
+/// another app, and an Enter meant for that app must not answer a question
+/// here. `focusable(false)` is what keeps it so: buttons answer to the mouse
+/// and the window is never the active one.
+pub fn open_agent(app: &AppHandle) -> tauri::Result<()> {
+    let _one = AGENT_WINDOW.lock().unwrap();
+    let at = *AGENT_AT.lock().unwrap();
+    let screen = at
+        .and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    // Physical throughout: logical positions mean another screen's scale when
+    // the screens differ.
+    let spot = screen.map(|m| {
+        let (s, wa) = (m.scale_factor(), m.work_area());
+        let size = tauri::PhysicalSize::new((AGENT_SIZE.0 * s).round() as u32, (AGENT_SIZE.1 * s).round() as u32);
+        let x = wa.position.x + (wa.size.width as i32 - size.width as i32) / 2;
+        (tauri::PhysicalPosition::new(x, wa.position.y), size)
+    });
+    if let Some(w) = app.get_webview_window(AGENT) {
+        // Still open from the request before, perhaps on another screen.
+        if let Some((pos, size)) = spot.filter(|(p, _)| w.outer_position().is_ok_and(|now| now != *p)) {
+            let _ = w.set_position(pos);
+            let _ = w.set_size(size);
+        }
+        return Ok(());
+    }
+    let theme = crate::config::resolved_theme();
+    let w = common(
+        WebviewWindowBuilder::new(
+            app,
+            AGENT,
+            WebviewUrl::App(format!("index.html?role=agent&theme={theme}").into()),
+        )
+        .title("SpaleVoice \u{2014} AI control")
+        .inner_size(AGENT_SIZE.0, AGENT_SIZE.1)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .focused(false)
+        .focusable(false),
+    )
+    .visible(false)
+    .on_page_load(|win, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            let _ = win.show();
+        }
+    })
+    .build()?;
+    if let Some((pos, size)) = spot {
+        let _ = w.set_position(pos);
+        let _ = w.set_size(size);
+    }
+    cut(&w, &[]);
+    Ok(())
+}
+
+/// Keep only these rectangles of the pill's window, with room for the shadow.
+/// The rest of it is not there at all, to the eye or to the mouse: see-through
+/// alone would still swallow clicks meant for the browser tabs behind it.
+pub fn cut_agent(app: &AppHandle, rects: &[[f64; 4]]) {
+    if let Some(w) = app.get_webview_window(AGENT) {
+        cut(&w, rects);
+    }
+}
+
+#[cfg(windows)]
+fn cut(w: &WebviewWindow, rects: &[[f64; 4]]) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+    const SHADOW: f64 = 14.0;
+    let Ok(hwnd) = w.hwnd() else { return };
+    let s = w.scale_factor().unwrap_or(1.0);
+    unsafe {
+        let all = CreateRectRgn(0, 0, 0, 0);
+        for [x, y, width, height] in rects {
+            let px = |v: f64| (v * s).round() as i32;
+            let one = CreateRectRgn(
+                px(x - SHADOW), px(y - SHADOW), px(x + width + SHADOW), px(y + height + SHADOW),
+            );
+            CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+            let _ = DeleteObject(one.into());
+        }
+        // Windows owns the region from here.
+        SetWindowRgn(HWND(hwnd.0 as *mut _), Some(all), true);
+    }
+}
+
+#[cfg(not(windows))]
+fn cut(_: &WebviewWindow, _: &[[f64; 4]]) {}
+
+pub fn close_agent(app: &AppHandle) {
+    let _one = AGENT_WINDOW.lock().unwrap();
+    if let Some(w) = app.get_webview_window(AGENT) {
+        let _ = w.destroy();
+    }
+}
+
 // ─── Onboarding ──────────────────────────────────────────────────────────────
 
 pub const ONBOARDING: &str = "onboarding";

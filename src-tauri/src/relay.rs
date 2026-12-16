@@ -18,6 +18,9 @@ pub enum Source {
     Bubble,
     Menu,
     Tray,
+    /// The AI control key: recorded like any dictation, then handed to
+    /// `agent.rs` instead of being typed.
+    Agent,
 }
 
 impl Source {
@@ -27,6 +30,7 @@ impl Source {
             Source::Bubble => "bubble",
             Source::Menu => "menu",
             Source::Tray => "tray",
+            Source::Agent => "agent",
         }
     }
 }
@@ -52,6 +56,13 @@ struct State {
     /// A shortcut field in Settings is listening. See `suspend_hotkeys`.
     hotkeys_suspended: bool,
     suspend_gen: u64,
+    /// The next recording to open is for the AI. Set by the press.
+    agent_next: bool,
+    /// The recording that opened last is for the AI. Taken from `agent_next`
+    /// only when the engine says the microphone is live, never by a press: the
+    /// sentences of the recording before may still be on their way then, and
+    /// they have to go where THEY were meant to go.
+    agent_now: bool,
 }
 
 // ─── What was just said ──────────────────────────────────────────────────────
@@ -208,6 +219,7 @@ pub fn set_recording(app: &AppHandle, on: bool) {
         // being transcribed at that point and needs it. See `Tail`.
         if on && !was {
             s.tail.begin_session(std::time::Instant::now());
+            s.agent_now = s.agent_next;
         }
         was != on
     };
@@ -219,18 +231,37 @@ pub fn set_recording(app: &AppHandle, on: bool) {
     } else {
         disarm_cancel(app);
     }
+    if for_agent() {
+        crate::agent::listening(app, on);
+    }
 }
 
 /// One utterance, as the model wrote it. Called once per utterance, from the
 /// one place a transcript arrives (`dispatch::transcribe`).
 pub fn append_session_tail(text: &str) {
+    if for_agent() {
+        return; // a request to the AI is not the sentence before the next one
+    }
     state().lock().unwrap().tail.append(text, std::time::Instant::now());
 }
 
 pub fn session_tail() -> String {
+    if for_agent() {
+        return String::new();
+    }
     state().lock().unwrap().tail.text.clone()
 }
 
+
+/// Is what the engine is delivering meant for the AI?
+pub fn for_agent() -> bool {
+    state().lock().unwrap().agent_now
+}
+
+/// Was the last press that opened the microphone, or tried to, the AI's key?
+pub fn asked_for_agent() -> bool {
+    state().lock().unwrap().agent_next
+}
 
 /// Run something when this scope ends, however it ends.
 struct ScopeGuard<F: FnMut()>(F);
@@ -267,7 +298,16 @@ fn begin_request(app: &AppHandle, source: Source) -> bool {
         }
     }
 
+    // A press during a recording ends it and says nothing about the next one.
+    if !recording() {
+        state().lock().unwrap().agent_next = source == Source::Agent;
+    }
     crate::inject::capture_foreground_target();
+    if source == Source::Agent {
+        // It has a pill of its own at the top of the screen (agent.rs); the
+        // floating one belongs to dictation and stays as it is.
+        return recording() || crate::agent::prepare(app);
+    }
     if crate::config::settings()
         .get("cloudEnabled")
         .and_then(serde_json::Value::as_bool)
@@ -279,12 +319,26 @@ fn begin_request(app: &AppHandle, source: Source) -> bool {
 }
 
 pub fn toggle(app: &AppHandle, source: Source) {
+    if wrong_recording(source) {
+        return;
+    }
     if !begin_request(app, source) {
         return;
     }
     crate::logline(&format!("[dictation] {} -> toggle", source.name()));
     arm_feedback(app);
     to_engine(app, "dictation:toggle");
+}
+
+/// The AI's key during an ordinary dictation does nothing: ending the dictation
+/// would type what was meant to be a request, and turning the dictation into a
+/// request would send the AI what was meant to be typed.
+fn wrong_recording(source: Source) -> bool {
+    let wrong = source == Source::Agent && recording() && !for_agent();
+    if wrong {
+        crate::logline("[agent] its key was pressed during a dictation and does nothing there");
+    }
+    wrong
 }
 
 /// Hold-to-talk: DOWN explicitly starts.
@@ -294,6 +348,9 @@ pub fn toggle(app: &AppHandle, source: Source) {
 /// — which is the one thing a keyboard global shortcut cannot tell us, and the
 /// reason a keyboard hotkey stays a toggle whatever the recording mode says.
 pub fn hold_start(app: &AppHandle, source: Source) {
+    if wrong_recording(source) {
+        return;
+    }
     if !begin_request(app, source) {
         return;
     }
@@ -321,7 +378,7 @@ fn arm_feedback(app: &AppHandle) {
     // A toggle that STOPS needs no arming state — the engine's own 'processing'
     // lands right after the flush. Arming over a running session would paint
     // the spinner over the meter for the rest of it.
-    if recording() {
+    if recording() || asked_for_agent() {
         return;
     }
     broadcast_voice_state(app, serde_json::json!({ "state": "processing" }));
@@ -361,6 +418,7 @@ pub fn cancel(app: &AppHandle, source: &str) {
     to_engine(app, "dictation:cancel");
     // Thrown away means thrown away: it must not come back as context.
     state().lock().unwrap().tail.clear();
+    crate::agent::forget(app);
 
     let discarded = crate::output::discard();
     if discarded.typed == 0 {
@@ -411,7 +469,9 @@ pub fn register_all_hotkeys(app: &AppHandle) {
 
     // Each action can have several bindings, and every one of them is
     // registered to do the same thing.
-    for record in crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")) {
+    let records = crate::hotkeys::accelerators(s.get("hotkeyToggleRecord")).into_iter().map(|a| (a, Source::Hotkey));
+    let agent = if crate::agent::enabled_in(&s) { crate::hotkeys::accelerators(s.get("hotkeyAgent")) } else { Vec::new() };
+    for (record, source) in records.chain(agent.into_iter().map(|a| (a, Source::Agent))) {
         // "Hold the hotkey while you speak" is what the recording mode has
         // always promised, and on a mouse button it can finally be kept. A
         // keyboard accelerator has no release event, so there it stays a
@@ -427,15 +487,15 @@ pub fn register_all_hotkeys(app: &AppHandle) {
             register(
                 app,
                 &record,
-                std::sync::Arc::new(move || hold_start(&a, Source::Hotkey)),
-                Some(std::sync::Arc::new(move || hold_stop(&b, Source::Hotkey))),
+                std::sync::Arc::new(move || hold_start(&a, source)),
+                Some(std::sync::Arc::new(move || hold_stop(&b, source))),
             );
         } else {
             let a = app.clone();
             register(
                 app,
                 &record,
-                std::sync::Arc::new(move || toggle(&a, Source::Hotkey)),
+                std::sync::Arc::new(move || toggle(&a, source)),
                 None,
             );
         }
@@ -515,7 +575,8 @@ pub fn end_suspension() -> bool {
 
 /// The settings keys that are held all the time, in the order they register.
 /// The cancel key is not among them: see `arm_cancel`.
-pub const HELD_HOTKEYS: [&str; 3] = ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume"];
+/// `hotkeyAgent` is held only while AI control is on.
+pub const HELD_HOTKEYS: [&str; 4] = ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyAgent"];
 
 type Handler = std::sync::Arc<dyn Fn() + Send + Sync>;
 
@@ -688,6 +749,7 @@ fn arm_cancel(app: &AppHandle) {
     let s = crate::config::settings();
     let taken: Vec<String> = HELD_HOTKEYS
         .iter()
+        .filter(|k| **k != "hotkeyAgent" || crate::agent::enabled_in(&s))
         .flat_map(|k| crate::hotkeys::accelerators(s.get(*k)))
         .collect();
     let mut armed = Vec::new();
@@ -748,10 +810,14 @@ pub fn broadcast_settings(app: &AppHandle) {
     }
 }
 
-pub fn broadcast_mic_level(_app: &AppHandle, level: f64) {
+pub fn broadcast_mic_level(app: &AppHandle, level: f64) {
     // The bubble alone draws a level meter, and it is native now: no window
     // event, no serialisation, fifteen times a second for a whole dictation.
-    crate::bubble::mic_level(level);
+    if for_agent() {
+        crate::agent::level(app, level);
+    } else {
+        crate::bubble::mic_level(level);
+    }
 }
 
 pub fn broadcast_voice_state(app: &AppHandle, state_value: serde_json::Value) {

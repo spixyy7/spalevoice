@@ -137,6 +137,26 @@ pub fn default_settings() -> Value {
         "hotkeyToggleCloud": [],
         "hotkeyPauseResume": [],
         "hotkeyCancel": ["Escape"],
+        "hotkeyAgent": [DEFAULT_AGENT_HOTKEY],
+        // AI control (agent.rs). Off, and nothing of it runs, until somebody
+        // switches it on. Which AI, which apps, and what it may see and do.
+        "agentEnabled": false,
+        "agentAi": "claude",
+        "agentModel": "sonnet",
+        "agentProvider": "",
+        "agentCommand": "",
+        "agentAppsMode": "any",
+        "agentApps": [],
+        "agentBlockedApps": crate::agent::BLOCKED_AT_FIRST,
+        "agentPictures": true,
+        "agentPress": true,
+        "agentType": true,
+        "agentKeys": true,
+        "agentScroll": true,
+        "agentSend": "ask",
+        "agentDelete": "ask",
+        "agentPay": "never",
+        "agentMaxMinutes": 2,
         // History
         "saveHistory": true,
         // App behavior
@@ -660,7 +680,9 @@ pub fn migrate(raw: &Value) -> Value {
     let cancel = crate::hotkeys::accelerator_list(merged.get("hotkeyCancel"))
         .unwrap_or_else(|| vec!["Escape".to_string()]);
     merged.insert("hotkeyCancel".to_string(), json!(cancel));
+    merged.insert("hotkeyAgent".to_string(), json!(agent_hotkey(merged.get("hotkeyAgent"))));
     migrate_hotkey_profiles(&mut merged);
+    migrate_agent(&mut merged);
     let sensitivity_ok = merged
         .get("micSensitivity")
         .and_then(|v| v.as_str())
@@ -850,8 +872,59 @@ pub fn settings() -> Value {
 // Switching puts another profile's set at the top level.
 
 /// The settings a shortcut profile holds.
-pub const PROFILE_HOTKEYS: [&str; 4] =
-    ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyCancel"];
+pub const PROFILE_HOTKEYS: [&str; 5] =
+    ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyCancel", "hotkeyAgent"];
+
+/// The key for AI control, until another is picked. Held only while the
+/// feature is on.
+const DEFAULT_AGENT_HOTKEY: &str = "Control+Alt+J";
+
+/// As with the cancel key: not there means a config from before it existed,
+/// and an empty list means it was emptied on purpose.
+fn agent_hotkey(v: Option<&Value>) -> Vec<String> {
+    crate::hotkeys::accelerator_list(v).unwrap_or_else(|| vec![DEFAULT_AGENT_HOTKEY.to_string()])
+}
+
+/// AI control's settings, each held to what it can be. A value nobody knows —
+/// a hand-edited file, an older or newer version — falls to the careful side.
+fn migrate_agent(merged: &mut Map<String, Value>) {
+    let on = merged.get("agentEnabled").and_then(Value::as_bool) == Some(true);
+    merged.insert("agentEnabled".into(), json!(on));
+    for (key, words, otherwise) in [
+        ("agentAi", &["claude", "chatgpt", "other"][..], "claude"),
+        ("agentModel", &["haiku", "sonnet", "opus"], "sonnet"),
+        ("agentAppsMode", &["any", "listed"], "listed"),
+        ("agentSend", &["ask", "never"], "never"),
+        ("agentDelete", &["ask", "never"], "never"),
+        ("agentPay", &["ask", "never"], "never"),
+    ] {
+        let known = merged.get(key).and_then(Value::as_str).is_some_and(|v| words.contains(&v));
+        if !known {
+            merged.insert(key.into(), json!(otherwise));
+        }
+    }
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll"] {
+        let on = merged.get(key).and_then(Value::as_bool) == Some(true);
+        merged.insert(key.into(), json!(on));
+    }
+    for key in ["agentProvider", "agentCommand"] {
+        let v = js_string(merged.get(key)).trim().chars().take(400).collect::<String>();
+        merged.insert(key.into(), json!(v));
+    }
+    for key in ["agentApps", "agentBlockedApps"] {
+        let mut names: Vec<String> = Vec::new();
+        for v in merged.get(key).and_then(Value::as_array).into_iter().flatten() {
+            let name: String = v.as_str().unwrap_or("").trim().chars().take(80).collect();
+            if !name.is_empty() && !names.iter().any(|n| crate::agent::same_app(n, &name)) {
+                names.push(name);
+            }
+        }
+        merged.insert(key.into(), json!(names));
+    }
+    if !matches!(merged.get("agentMaxMinutes").and_then(Value::as_i64), Some(1 | 2 | 5)) {
+        merged.insert("agentMaxMinutes".into(), json!(2));
+    }
+}
 
 /// Long enough for any name a person would give a set of shortcuts, short
 /// enough that a tab cannot push the others off the page.
@@ -871,6 +944,7 @@ fn profile_hotkeys(from: Option<&Value>) -> Value {
         "hotkeyToggleCloud": crate::hotkeys::accelerators(get("hotkeyToggleCloud")),
         "hotkeyPauseResume": crate::hotkeys::accelerators(get("hotkeyPauseResume")),
         "hotkeyCancel": cancel,
+        "hotkeyAgent": agent_hotkey(get("hotkeyAgent")),
     })
 }
 
@@ -2274,6 +2348,39 @@ mod profile_tests {
         // A dangling active id falls back to the first profile.
         let s = migrate(&json!({ "hotkeyProfiles": [{ "id": "p4", "name": "Games" }], "hotkeyProfileId": "p9" }));
         assert_eq!(s["hotkeyProfileId"], json!("p4"));
+    }
+
+    #[test]
+    fn ai_control_arrives_switched_off_and_careful() {
+        let s = migrate(&json!({ "hotkeyProfiles": [{ "id": "p1", "name": "", "hotkeys": {} }] }));
+        assert_eq!(s["agentEnabled"], json!(false));
+        assert_eq!(s["agentPay"], json!("never"));
+        assert!(s["agentBlockedApps"].as_array().unwrap().contains(&json!("KeePass")));
+        // Everybody gets its key, in every profile, and may empty it.
+        assert_eq!(s["hotkeyAgent"], json!(["Control+Alt+J"]));
+        assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyAgent"], json!(["Control+Alt+J"]));
+        let s = migrate(&json!({ "hotkeyAgent": [] }));
+        assert_eq!(s["hotkeyAgent"], json!([]));
+    }
+
+    #[test]
+    fn a_damaged_ai_control_setting_falls_to_the_careful_side() {
+        let s = migrate(&json!({
+            "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
+            "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600,
+            "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
+        }));
+        assert_eq!(s["agentEnabled"], json!(false));
+        assert_eq!(s["agentAppsMode"], json!("listed"));
+        assert_eq!(s["agentSend"], json!("never"));
+        assert_eq!(s["agentDelete"], json!("never"));
+        assert_eq!(s["agentPictures"], json!(false));
+        assert_eq!(s["agentType"], json!(false));
+        assert_eq!(s["agentMaxMinutes"], json!(2));
+        assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
+        assert_eq!(s["agentApps"], json!([]));
+        // An emptied never-list stays empty: it is the person's.
+        assert_eq!(migrate(&json!({ "agentBlockedApps": [] }))["agentBlockedApps"], json!([]));
     }
 
     #[test]
