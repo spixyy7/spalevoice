@@ -59,7 +59,8 @@ export interface MicOptions {
   autoStopMs?: number;
   onSegment: (samples: Float32Array) => void;
   onError?: (err: Error) => void;
-  onVoiceState?: (speaking: boolean) => void;
+  /** Speech began, or it ended `silentMs` ago (Infinity: nothing more can come). */
+  onVoiceState?: (speaking: boolean, silentMs?: number) => void;
   onMicLevel?: (level: number) => void;
   /** Fired once when autoStopMs of silence has passed. */
   onAutoStop?: () => void;
@@ -371,6 +372,9 @@ export class MicRecorder {
   private idleMs = 0;
   private autoStopped = false;
 
+  /** The stream stays open and nothing on it is listened to. See setMuted. */
+  private muted = false;
+
   /** Set by stop(), and checked after every await in start().
    *
    *  Opening a microphone is not instant — getUserMedia has to go and ask the
@@ -425,6 +429,7 @@ export class MicRecorder {
     const tMic = performance.now();
     if (this.stopped) { stream.getTracks().forEach((t) => t.stop()); dropContext(); return; }
     this.stream = stream;
+    if (this.muted) stream.getTracks().forEach((t) => { t.enabled = false; });
 
     this.ctx = await opening;
     if (this.stopped) { this.teardown(); return; }
@@ -504,6 +509,10 @@ export class MicRecorder {
   }
 
   private onFrame(frame: Float32Array): void {
+    // Not even the room is measured: a muted track is dead silence, and a floor
+    // learned from that would hear speech in everything afterwards.
+    if (this.muted) return;
+
     // Energy where speech lives. A full-band RMS opened a segment for every
     // desk bump and keyboard click, and every one of those was uploaded for the
     // model to write a sentence onto.
@@ -605,6 +614,7 @@ export class MicRecorder {
     const voicedMs = this.voicedMs;
     const peak = this.peakBandRms;
     const floor = this.segFloor;
+    const silentMs = this.silenceMs;
     const voicedRms = this.voicedFrames ? Math.sqrt(this.voicedSumSq / this.voicedFrames) : 0;
     this.seg = [];
     this.segMs = 0;
@@ -615,7 +625,7 @@ export class MicRecorder {
     if (!midSpeech) {
       this.speaking = false;
       this.silenceMs = 0;
-      this.opts.onVoiceState?.(false);
+      this.opts.onVoiceState?.(false, silentMs);
     }
     if (frames.length === 0) return;
 
@@ -665,6 +675,22 @@ export class MicRecorder {
   setAutoStopMs(ms: number): void {
     this.opts.autoStopMs = ms;
     if (ms > 0) { this.idleMs = 0; this.autoStopped = false; }
+  }
+
+  /** Stop listening without letting go of the microphone, and listen again. What
+   *  was said up to the moment of muting is still handed on, and counts as said
+   *  to the end: nothing more can follow it. */
+  setMuted(on: boolean): void {
+    if (this.muted === on) return;
+    if (on && this.speaking) {
+      this.silenceMs = Infinity;
+      this.flush();
+    }
+    this.muted = on;
+    this.stream?.getTracks().forEach((t) => { t.enabled = !on; });
+    this.preRoll = [];
+    this.preRollMs = 0;
+    if (on) this.opts.onMicLevel?.(0);
   }
 
   /** The last PREROLL_MS of audio from before anybody spoke, so a segment

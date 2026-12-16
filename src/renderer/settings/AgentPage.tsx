@@ -17,8 +17,8 @@ const sameApp = (a: string, b: string) => {
   return bare(a) === bare(b);
 };
 
-/** Programs by name, as the tags the filler words are. While the field is in
- *  use it offers the programs that are open now, because nobody should have to
+/** Programs by name, as the tags the filler words are. While something is being
+ *  typed it offers the open programs that fit, because nobody should have to
  *  know that Word is called WINWORD. */
 const AppNames: React.FC<{
   lang: UiLang;
@@ -37,7 +37,8 @@ const AppNames: React.FC<{
     }
     if (next.length !== names.length) onChange(next);
   };
-  const offer = (open ?? []).filter((a) => !names.some((n) => sameApp(n, a)));
+  const typed = draft.trim().toLowerCase();
+  const offer = !typed ? [] : (open ?? []).filter((a) => a.toLowerCase().includes(typed) && !names.some((n) => sameApp(n, a)));
   return (
     <div
       className="sv-apps"
@@ -59,7 +60,8 @@ const AppNames: React.FC<{
               type="button"
               aria-label={t(lang, 'agent.apps.remove', { app: n })}
               title={t(lang, 'agent.apps.remove', { app: n })}
-              onClick={() => onChange(names.filter((x) => x !== n))}
+              // Taking one away is not the beginning of adding another.
+              onClick={(e) => { e.stopPropagation(); onChange(names.filter((x) => x !== n)); }}
             ><X size={11} /></button>
           </span>
         ))}
@@ -129,9 +131,9 @@ export const AgentPage: React.FC<{
   lang: UiLang;
   s: UserSettings;
   patch: Patch;
-  /** The shortcut list of this action; it belongs to the window, which knows
-   *  what every other shortcut is. */
-  shortcut: React.ReactNode;
+  /** The shortcut list of an action; it belongs to the window, which knows what
+   *  every other shortcut is. */
+  shortcut: (key: 'hotkeyAgent' | 'hotkeyAgentMute' | 'hotkeyAgentStop') => React.ReactNode;
 }> = ({ lang, s, patch, shortcut }) => {
   const [check, setCheck] = useState<AgentCheck | null>(null);
   const [checking, setChecking] = useState(false);
@@ -172,7 +174,19 @@ export const AgentPage: React.FC<{
           checked={s.agentEnabled}
           onChange={(v) => { void patch({ agentEnabled: v }); if (v) void runCheck(); }}
         />
-        <Row label={t(lang, 'agent.key.label')} desc={t(lang, 'agent.key.desc')}>{shortcut}</Row>
+        <Row label={t(lang, 'agent.key.label')} desc={t(lang, s.agentTalk ? 'agent.key.desc.talk' : 'agent.key.desc')}>{shortcut('hotkeyAgent')}</Row>
+        <SwitchRow label={t(lang, 'agent.talk.label')} desc={t(lang, 'agent.talk.desc')} checked={s.agentTalk} onChange={(v) => void patch({ agentTalk: v })} />
+        {s.agentTalk && (
+          <Row label={t(lang, 'agent.pause.label')} desc={t(lang, 'agent.pause.desc')}>
+            <Segmented
+              value={String(s.agentPause)}
+              options={['1', '2', '3'].map((n) => ({ value: n, label: t(lang, 'agent.pause.s', { n }) }))}
+              onChange={(v) => void patch({ agentPause: Number(v) })}
+            />
+          </Row>
+        )}
+        <Row label={t(lang, 'agent.mutekey.label')} desc={t(lang, 'agent.mutekey.desc')}>{shortcut('hotkeyAgentMute')}</Row>
+        <Row label={t(lang, 'agent.stopkey.label')} desc={t(lang, 'agent.stopkey.desc')}>{shortcut('hotkeyAgentStop')}</Row>
         <Row label={t(lang, 'agent.ai.label')} desc={t(lang, `agent.ai.desc.${s.agentAi}`)} stacked keywords="claude chatgpt codex gemini ollama openrouter anthropic openai model sonnet opus haiku">
           <Segmented
             value={s.agentAi}

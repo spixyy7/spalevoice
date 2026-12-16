@@ -49,6 +49,8 @@ export interface InjectResult {
 export interface VoiceState {
   state: VoiceBubbleState;
   error?: string;
+  /** With an error: only this phrase is lost, and the microphone is still open. */
+  live?: boolean;
 }
 
 /** Public, secret-free config snapshot the renderer is allowed to see. The raw
@@ -274,6 +276,8 @@ export interface HotkeyProfile {
     hotkeyPauseResume: string[];
     hotkeyCancel: string[];
     hotkeyAgent?: string[];
+    hotkeyAgentMute?: string[];
+    hotkeyAgentStop?: string[];
   };
 }
 
@@ -288,12 +292,26 @@ export interface AgentPlate {
   phase: '' | 'starting' | 'listening' | 'thinking' | 'working' | 'question' | 'done' | 'failed' | 'stopped' | 'note';
   /** The program the AI is using, by its file name. */
   app: string;
-  /** What was understood. */
+  /** What was understood; while it is still being said, what there is so far. */
   heard: string;
+  /** Said while the AI works on what is in `heard`. It is next. */
+  next: string;
   /** The reply, when `phase` is `done`. */
   text: string;
   /** A code, or a program's own words, when it failed or was refused. */
   why: string;
+  /** A conversation: the microphone stays open from one request to the next. */
+  talk: boolean;
+  /** The microphone is open, muted or not. */
+  mic: boolean;
+  muted: boolean;
+  /** In a conversation: something is being said. */
+  speaking: boolean;
+  /** In a conversation: how the request before ended, while it listens for the
+   *  next. `text` and `why` are then about that one. */
+  after: '' | 'done' | 'failed' | 'stopped' | 'note';
+  /** How many requests have ended. A new number is a new reply. */
+  ends: number;
   question: { id: string; what: string; seconds: number } | null;
 }
 
@@ -375,7 +393,10 @@ export interface UserSettings {
   hotkeyCancel: string[];
   /** AI control: listen for a request. Held only while that is on. */
   hotkeyAgent: string[];
-  /** Named sets of the five shortcut lists above. The lists above are the
+  /** Mute its microphone, and stop it. Held only while it listens or works. */
+  hotkeyAgentMute: string[];
+  hotkeyAgentStop: string[];
+  /** Named sets of the shortcut lists above. The lists above are the
    *  active profile's; its entry here is kept up to date by the host. */
   hotkeyProfiles: HotkeyProfile[];
   hotkeyProfileId: string;
@@ -389,6 +410,10 @@ export interface UserSettings {
   agentModel: 'haiku' | 'sonnet' | 'opus';
   /** How long the AI thinks; '' leaves it to the AI. */
   agentEffort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** Keep listening after a request, for the next one. */
+  agentTalk: boolean;
+  /** The quiet, in seconds, after which what was said is a whole request. */
+  agentPause: number;
   /** `maker:model`, when `agentAi` is `other`. */
   agentProvider: string;
   /** Where Freefall is, when it is not where a terminal finds it. */
@@ -471,7 +496,15 @@ export interface SpaleVoiceApi {
   /** Finalize the current dictation session (apply trailing space / Enter,
    *  clipboard, popup, notification) and reset the buffer. */
   dictationEnd: () => Promise<void>;
-  onDictationToggle: (cb: () => void) => () => void;
+  /** In a session that stays open (a conversation with the AI): somebody began
+   *  to speak, and they have paused long enough and it is all recognised. */
+  dictationSpeaking: () => Promise<void>;
+  dictationTurn: () => Promise<void>;
+  /** With `pause` the session that starts stays open from one request to the
+   *  next, and a pause of that many ms ends each. */
+  onDictationToggle: (cb: (how: { pause: number } | null) => void) => () => void;
+  /** Stop or start listening, on a microphone that stays open. */
+  onDictationMute: (cb: (on: boolean) => void) => () => void;
   /** Hold-to-talk relays (main→engine): start/stop recording explicitly. */
   onDictationStart: (cb: () => void) => () => void;
   onDictationStop: (cb: () => void) => () => void;
@@ -613,6 +646,7 @@ export interface SpaleVoiceApi {
   agentArea: (rects: number[][]) => void;
   agentAnswer: (id: string, yes: boolean) => void;
   agentStop: () => void;
+  agentMute: () => void;
   agentDismiss: () => void;
 
   /** Told by the engine window, which is the only one always alive and the

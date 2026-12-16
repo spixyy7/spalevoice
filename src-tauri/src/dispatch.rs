@@ -52,7 +52,7 @@ pub fn dispatch(
             // is re-published here: a bubble left mid-arming by an engine that
             // died on the first tap settles back to what is actually happening
             // instead of spinning for the life of the process.
-            let st = if crate::relay::recording() { "recording" } else { "idle" };
+            let st = if crate::relay::dictating() { "recording" } else { "idle" };
             crate::relay::broadcast_voice_state(app, json!({ "state": st }));
             Value::Null
         }
@@ -94,7 +94,7 @@ pub fn dispatch(
                 crate::logline("[cancel] dropped a late segment");
                 json!({ "ok": true })
             } else if crate::relay::for_agent() {
-                crate::agent::hear(&s(args, 0));
+                crate::agent::hear(app, &s(args, 0));
                 json!({ "ok": true })
             } else {
                 let text = s(args, 0);
@@ -105,6 +105,21 @@ pub fn dispatch(
                 ));
                 deliver(app, crate::output::segment(&text, &mode))
             }
+        }
+
+        // In a conversation with the AI: somebody began to speak, and the pause
+        // after which what they said is a whole request.
+        "dictationSpeaking" => {
+            if crate::relay::for_agent() {
+                crate::agent::speaking(app);
+            }
+            Value::Null
+        }
+        "dictationTurn" => {
+            if crate::relay::for_agent() && !crate::relay::cancelled() {
+                crate::agent::turn(app);
+            }
+            Value::Null
         }
 
         "dictationEnd" => {
@@ -145,18 +160,26 @@ pub fn dispatch(
             ));
             // First, because it says whose recording this is.
             let now = state.get("state").and_then(Value::as_str).unwrap_or("").to_string();
-            crate::relay::set_recording(app, now == "recording");
+            // `live` is a phrase that went wrong while the microphone stays open.
+            let live = state.get("live").and_then(Value::as_bool) == Some(true);
+            if !live {
+                crate::relay::set_recording(app, now == "recording");
+            }
             // The pill is native and draws its own state. A request to the AI
-            // has another one, at the top of the screen.
+            // has another one, at the top of the screen, and neither the pill
+            // nor the card on Home is about it: they show dictation.
             if crate::relay::asked_for_agent() {
                 crate::bubble::voice_state("idle");
+                crate::relay::broadcast_voice_state(app, json!({ "state": "idle" }));
                 if now == "error" {
-                    crate::agent::not_heard(app);
+                    crate::agent::not_heard(app, live);
                 }
-            } else if !now.is_empty() {
-                crate::bubble::voice_state(&now);
+            } else {
+                if !now.is_empty() {
+                    crate::bubble::voice_state(&now);
+                }
+                crate::relay::broadcast_voice_state(app, state);
             }
-            crate::relay::broadcast_voice_state(app, state);
             crate::tray::refresh(app);
             Value::Null
         }
@@ -416,6 +439,10 @@ pub fn dispatch(
         }
         "agentStop" => {
             crate::agent::stop(app);
+            Value::Null
+        }
+        "agentMute" => {
+            crate::agent::mute(app);
             Value::Null
         }
         "agentDismiss" => {
@@ -885,6 +912,8 @@ fn apply_settings_patch(app: &AppHandle, patch: &Value) -> Value {
         || changed("hotkeyPauseResume")
         || changed("hotkeyCancel")
         || changed("hotkeyAgent")
+        || changed("hotkeyAgentMute")
+        || changed("hotkeyAgentStop")
         || changed("agentEnabled")
         || changed("recordingMode")
     {

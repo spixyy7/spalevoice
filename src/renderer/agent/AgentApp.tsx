@@ -1,7 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { Check, Copy, Mic, MicOff, X } from 'lucide-react';
 import type { AgentPlate } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
+import { prettyAccelerator } from '../../shared/hotkeys';
+import { SpaleMark } from '../components/SpaleMark';
 import './agent.css';
 
 // The theme rides in on the URL and is put on before the first paint, as in the
@@ -17,7 +19,8 @@ function applyUrlTheme(): void {
   document.body.style.background = 'transparent';
 }
 
-/** How long a finished state stays up. Reading takes longer than noticing. */
+/** How long a finished state stays up. Reading takes longer than noticing. In a
+ *  conversation it is the reply that leaves, and the pill stays. */
 const STAYS_MS: Partial<Record<AgentPlate['phase'], number>> = {
   done: 14000, failed: 12000, note: 8000, stopped: 1800,
 };
@@ -72,9 +75,12 @@ const Countdown: React.FC<{ seconds: number; onOver: () => void }> = ({ seconds,
 
 /**
  * AI control's pill, at the top middle of the screen: the one Freefall's Mac app
- * shows, with its measures (a capsule with the state's dot, one word and a round
- * stop button; a ring that runs out and two answers when it asks), and under it
- * a bubble with what was understood and then the reply.
+ * shows (a capsule with one word and round buttons; a ring that runs out and two
+ * answers when it asks), with SpaleVoice's own letter where that has a dot, and
+ * under it a bubble with what was understood and then the reply.
+ *
+ * The letter is the light: it burns while somebody is being listened to, and is
+ * plain while the microphone waits for a voice.
  *
  * The window around it is bigger than what is drawn and never the active one.
  * The host cuts it to the rectangles reported here, so that the rest of the top
@@ -83,80 +89,138 @@ const Countdown: React.FC<{ seconds: number; onOver: () => void }> = ({ seconds,
 export const AgentApp: React.FC = () => {
   applyUrlTheme();
   const [lang, setLang] = useState<UiLang>('en');
-  const [p, setP] = useState<AgentPlate | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [keys, setKeys] = useState({ mute: '', stop: '' });
+  const [now, setNow] = useState<AgentPlate | null>(null);
+  // These three name a finished request by its number: copied, seen to have
+  // ended, and read.
+  const [copied, setCopied] = useState(-1);
+  const [noticed, setNoticed] = useState(-1);
+  const [read, setRead] = useState(-1);
   const hover = useRef(false);
-  const dot = useRef<HTMLSpanElement>(null);
+  const mark = useRef<HTMLSpanElement>(null);
   const pill = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const bubble = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
-    const off = window.spaleVoice?.onAgentState?.((next) => { setCopied(false); setP(next); });
-    // The voice, as a halo round the dot. Written straight to the element: it
-    // comes twenty times a second and nothing else depends on it.
+    const off = window.spaleVoice?.onAgentState?.(setNow);
+    // The voice, as a halo behind the letter. Written straight to the element:
+    // it comes twenty times a second and nothing else depends on it.
     const offLevel = window.spaleVoice?.onAgentLevel?.((v) => {
-      dot.current?.style.setProperty('--level', String(Math.min(1, Math.max(0, v))));
+      mark.current?.style.setProperty('--level', String(Math.min(1, Math.max(0, v))));
     });
-    void window.spaleVoice?.getSettings?.().then((s) => s && setLang(s.uiLanguage)).catch(() => { /* English */ });
-    void window.spaleVoice?.agentState?.().then((now) => setP((was) => was ?? now)).catch(() => { /* the event follows */ });
+    void window.spaleVoice?.getSettings?.().then((s) => {
+      if (!s) return;
+      setLang(s.uiLanguage);
+      const first = (list?: string[]) => (list?.[0] ? ` (${prettyAccelerator(list[0])})` : '');
+      setKeys({ mute: first(s.hotkeyAgentMute), stop: first(s.hotkeyAgentStop) });
+    }).catch(() => { /* English, and no keys in the hints */ });
+    void window.spaleVoice?.agentState?.().then((p) => setNow((was) => was ?? p)).catch(() => { /* the event follows */ });
     return () => { off?.(); offLevel?.(); };
   }, []);
 
+  const shown = !!now && now.phase !== '' && now.phase !== 'starting';
+  // While it fades away it still shows what it did.
+  const last = useRef<AgentPlate | null>(null);
+  if (shown) last.current = now;
+  const p = last.current;
   const phase = p?.phase ?? '';
-  const shown = !!p && phase !== '' && phase !== 'starting';
+  const talking = phase === 'listening' && !!p?.talk;
 
-  // A finished state leaves by itself, but not while somebody is reading it.
+  // How the last request ended, as long as that is what there is to say.
+  const over = (talking ? p?.after : phase) as keyof typeof STAYS_MS;
+  const ends = p?.ends ?? 0;
   useEffect(() => {
-    const ms = p && STAYS_MS[p.phase];
+    const ms = shown ? STAYS_MS[over] : undefined;
     if (!ms) return undefined;
+    // "Done" for a moment, and then that it listens again.
+    const seen = setTimeout(() => setNoticed(ends), 1600);
     let left = ms;
     const timer = setInterval(() => {
-      if (hover.current) return;
+      if (hover.current) return; // not while somebody is reading it
       left -= 200;
-      if (left <= 0) { clearInterval(timer); window.spaleVoice?.agentDismiss?.(); }
+      if (left > 0) return;
+      clearInterval(timer);
+      if (talking) setRead(ends); else window.spaleVoice?.agentDismiss?.();
     }, 200);
-    return () => clearInterval(timer);
-  }, [p]);
+    return () => { clearTimeout(seen); clearInterval(timer); };
+  }, [shown, over, ends, talking]);
 
-  // The capsule springs from one width to the next; the width it has to get to
-  // is that of its content, which is laid out at its natural size inside it.
-  useLayoutEffect(() => {
-    const box = inner.current;
-    if (!box || !pill.current) return undefined;
-    const fit = () => { pill.current!.style.width = `${Math.ceil(box.getBoundingClientRect().width)}px`; };
-    fit();
-    const seen = new ResizeObserver(fit);
-    seen.observe(box);
-    return () => seen.disconnect();
-  }, [shown]);
+  const q = phase === 'question' && p ? p.question : null;
+  const busy = phase === 'thinking' || phase === 'working';
+  const fresh = !!over && ends !== read;
+  const live = phase === 'listening' && !!p && !p.muted && (p.speaking || !p.talk);
+  const word = !p ? '' : phase !== 'listening' ? phase
+    : p.muted ? 'muted'
+    : live ? 'listening'
+    : fresh && (over !== 'done' || ends !== noticed) ? over
+    : 'ready';
 
-  // What is clickable. Reported again once the spring has come to rest.
-  useLayoutEffect(() => {
-    const report = () => {
-      const rects = [pill.current, bubble.current].filter((x): x is HTMLDivElement => !!x).map((x) => {
-        const r = x.getBoundingClientRect();
-        return [r.left, r.top, r.width, r.height];
-      });
-      window.spaleVoice?.agentArea?.(shown ? rects : []);
-    };
-    // Generous while it moves: everything the capsule could pass through.
-    window.spaleVoice?.agentArea?.(shown ? [[0, 0, window.innerWidth, window.innerHeight]] : []);
-    const timer = setTimeout(report, 650);
+  const why = p?.why ?? '';
+  const ending = over === 'done' ? p?.text
+    : over === 'failed' || over === 'note' ? (WHY_CODES.includes(why) ? t(lang, `agent.why.${why}`, { app: p?.app ?? '' }) : why || t(lang, 'agent.why.error'))
+    : '';
+  const heard = busy || phase === 'listening' ? p?.heard : '';
+  const said = { heard: heard || '', next: busy ? p?.next || '' : '', reply: !heard && fresh && !busy ? ending || '' : '' };
+  const under = !!(said.heard || said.next || said.reply);
+  // The bubble also fades with its words still in it.
+  const kept = useRef(said);
+  if (under) kept.current = said;
+  const [gone, setGone] = useState(true);
+  useEffect(() => {
+    if (under) { setGone(false); return undefined; }
+    const timer = setTimeout(() => setGone(true), 180);
     return () => clearTimeout(timer);
-  }, [p, lang, shown]);
+  }, [under]);
+
+  const buttons = (fresh && over === 'done' && p?.text ? 1 : 0) + (p?.mic ? 1 : 0) + 1;
+
+  // The capsule springs from one width to the next. Where it has to get to is
+  // the width its content is laid out at: not the one it is drawn at, which is
+  // smaller while the pill arrives and once cut the last button off. An even
+  // number, so that the middle of the window is the middle of the pill and
+  // nothing in it lands between two pixels.
+  //
+  // And what is clickable: while something moves, both where it was and where
+  // it will be.
+  const area = useRef<{ said: string; rects: number[][]; timer?: ReturnType<typeof setTimeout> }>({ said: '', rects: [] });
+  const place = () => {
+    const box = inner.current;
+    if (!box || !pill.current) return;
+    const natural = Math.ceil(parseFloat(getComputedStyle(box).width) - 0.01);
+    const width = natural + (natural % 2);
+    pill.current.style.width = `${width}px`;
+    const rects = !shown ? [] : [[(window.innerWidth - width) / 2, pill.current.offsetTop, width, q ? 40 : 32]];
+    const b = bubble.current;
+    if (shown && b && under) rects.push([b.offsetLeft, b.offsetTop, b.offsetWidth, b.offsetHeight]);
+    const next = JSON.stringify(rects);
+    const a = area.current;
+    if (next === a.said) return;
+    a.said = next;
+    clearTimeout(a.timer);
+    const wider = [...a.rects, ...rects].map(([x, y, w, h]) => [x - 10, y, w + 20, h + 8]);
+    if (wider.length) window.spaleVoice?.agentArea?.(wider);
+    a.rects = rects;
+    a.timer = setTimeout(() => window.spaleVoice?.agentArea?.(rects), shown ? 650 : 220);
+  };
+  const placing = useRef(place);
+  placing.current = place;
+  useLayoutEffect(() => { place(); });
+  useLayoutEffect(() => {
+    if (!inner.current) return undefined;
+    const seen = new ResizeObserver(() => placing.current()); // a font that came late
+    seen.observe(inner.current);
+    return () => seen.disconnect();
+  }, [!p]);
 
   if (!p) return null;
 
-  const q = phase === 'question' ? p.question : null;
   const answer = (yes: boolean) => q && window.spaleVoice?.agentAnswer?.(q.id, yes);
-  const why = p.why ?? '';
-  const running = phase === 'listening' || phase === 'thinking' || phase === 'working';
-  const under = phase === 'thinking' || phase === 'working' ? p.heard
-    : phase === 'done' ? p.text
-    : phase === 'failed' || phase === 'note' ? (WHY_CODES.includes(why) ? t(lang, `agent.why.${why}`, { app: p.app }) : why || t(lang, 'agent.why.error'))
-    : '';
+  const round = (label: string, act: () => void, icon: React.ReactNode, key: string, more = '') => (
+    <button key={key} type="button" className={`ag-round${more}`} title={label} aria-label={label} onClick={act}>{icon}</button>
+  );
+  const bubbleText = under ? said : kept.current;
 
   return (
     <div
@@ -164,7 +228,7 @@ export const AgentApp: React.FC = () => {
       onMouseEnter={() => { hover.current = true; }}
       onMouseLeave={() => { hover.current = false; }}
     >
-      <div className={`ag-pill ag-${phase}`} ref={pill} role="status">
+      <div className={`ag-pill ag-${word}${q ? ' ag-question' : ''}${live ? ' ag-live' : ''}`} ref={pill} role="status">
         <div className="ag-inner" ref={inner}>
           {q ? (
             <div className="ag-row ag-ask" key={q.id}>
@@ -176,29 +240,45 @@ export const AgentApp: React.FC = () => {
               <button type="button" className="ag-text ag-no" onClick={() => answer(false)}>{t(lang, 'agent.plate.no')}</button>
               <button type="button" className="ag-text ag-yes" onClick={() => answer(true)}>{t(lang, 'agent.plate.yes')}</button>
             </div>
-          ) : shown && (
-            <div className="ag-row" key={phase}>
-              <span className="ag-dot" ref={dot} />
-              <span className="ag-word" data-word={t(lang, `agent.word.${phase}`)}>{t(lang, `agent.word.${phase}`)}</span>
-              {phase === 'done' && p.text && (
-                <button
-                  type="button"
-                  className="ag-round"
-                  title={t(lang, copied ? 'agent.plate.copied' : 'agent.plate.copy')}
-                  aria-label={t(lang, copied ? 'agent.plate.copied' : 'agent.plate.copy')}
-                  onClick={() => { window.spaleVoice?.popupCopy?.(p.text); setCopied(true); }}
-                >{copied ? <Check size={11} strokeWidth={2.6} /> : <Copy size={10} strokeWidth={2.4} />}</button>
-              )}
-              {running ? (
-                <button type="button" className="ag-round" title={t(lang, 'agent.plate.stop')} aria-label={t(lang, 'agent.plate.stop')} onClick={() => window.spaleVoice?.agentStop?.()}><i className="ag-square" /></button>
-              ) : (
-                <button type="button" className="ag-round" title={t(lang, 'agent.plate.close')} aria-label={t(lang, 'agent.plate.close')} onClick={() => window.spaleVoice?.agentDismiss?.()}><X size={11} strokeWidth={2.6} /></button>
-              )}
+          ) : (
+            <div className="ag-row" key="state">
+              <span className="ag-mark" ref={mark}><SpaleMark size={20} /></span>
+              <span className="ag-word" key={word} data-word={t(lang, `agent.word.${word}`)}>{t(lang, `agent.word.${word}`)}</span>
+              {/* The buttons hang on the right edge of the capsule and move with
+                  it; this keeps their place. */}
+              <i style={{ width: buttons * 22 + (buttons - 1) * 4 }} />
             </div>
           )}
         </div>
+        {!q && (
+          <div className="ag-ends">
+            {fresh && over === 'done' && p.text && round(
+              t(lang, copied === ends ? 'agent.plate.copied' : 'agent.plate.copy'),
+              () => { window.spaleVoice?.popupCopy?.(p.text); setCopied(ends); },
+              copied === ends ? <Check size={12} strokeWidth={2.5} /> : <Copy size={11} strokeWidth={2.4} />,
+              'copy',
+            )}
+            {p.mic && round(
+              t(lang, p.muted ? 'agent.plate.unmute' : 'agent.plate.mute') + keys.mute,
+              () => window.spaleVoice?.agentMute?.(),
+              p.muted ? <MicOff size={12} strokeWidth={2.4} /> : <Mic size={12} strokeWidth={2.4} />,
+              'mic',
+              p.muted ? ' ag-off' : '',
+            )}
+            {busy || (phase === 'listening' && !p.talk)
+              ? round(t(lang, 'agent.plate.stop') + keys.stop, () => window.spaleVoice?.agentStop?.(), <i className="ag-square" />, 'end')
+              : phase === 'listening'
+                ? round(t(lang, 'agent.plate.end') + keys.stop, () => window.spaleVoice?.agentStop?.(), <X size={12} strokeWidth={2.5} />, 'end')
+                : round(t(lang, 'agent.plate.close'), () => window.spaleVoice?.agentDismiss?.(), <X size={12} strokeWidth={2.5} />, 'end')}
+          </div>
+        )}
       </div>
-      {under && <div className={`ag-bubble ag-${phase}`} key={under} ref={bubble}>{under}</div>}
+      {(under || !gone) && (
+        <div className={`ag-bubble${bubbleText.reply ? '' : ' ag-quiet'}${under ? '' : ' out'}`} key={bubbleText.reply ? `r${ends}` : 'heard'} ref={bubble}>
+          {bubbleText.reply || bubbleText.heard}
+          {bubbleText.next && <div className="ag-next">{t(lang, 'agent.plate.next', { text: bubbleText.next })}</div>}
+        </div>
+      )}
     </div>
   );
 };

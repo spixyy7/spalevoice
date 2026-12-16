@@ -98,7 +98,7 @@ impl Handlers {
             set_lang: Box::new(set_lang),
             get_paused: Box::new(crate::relay::paused),
             get_cloud_visible: Box::new(get_cloud_visible),
-            get_recording: Box::new(crate::relay::recording),
+            get_recording: Box::new(crate::relay::dictating),
             quit: Box::new(quit),
         }
     }

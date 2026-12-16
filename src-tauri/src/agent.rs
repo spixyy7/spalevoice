@@ -202,6 +202,40 @@ struct Question {
     id: String,
     what: String,
     seconds: u64,
+    asked: Instant,
+}
+
+// ─── What a conversation listens for besides requests ────────────────────────
+// Only when it is all that was said. "Allow" is the word on the button and not
+// a plain yes, which people say to each other all day.
+
+const STOP_WORDS: [&str; 12] = [
+    "stop", "stop it", "stop that", "stani", "zaustavi", "zaustavi se", "prekini", "dosta", "стани", "прекини", "停", "停止",
+];
+const END_WORDS: [&str; 8] = [
+    "stop listening", "end conversation", "prestani da slušaš", "prestani da slusas", "kraj razgovora",
+    "престани да слушаш", "停止聆听", "结束对话",
+];
+const ALLOW_WORDS: [&str; 6] = ["allow", "allow it", "dozvoli", "dozvoljavam", "дозволи", "允许"];
+const NO_WORDS: [&str; 9] = ["no", "ne", "nemoj", "ne dozvoli", "не", "немој", "不", "不要", "不允许"];
+
+/// An answer that comes sooner than this was said before the question could be
+/// read, so it was meant for something else.
+const READ_FIRST: Duration = Duration::from_secs(2);
+
+/// A conversation nobody says anything in ends by itself: a microphone must
+/// not stay open because it was forgotten.
+const QUIET: Duration = Duration::from_secs(5 * 60);
+
+/// What one recognised piece of speech asks for.
+#[derive(Debug, PartialEq)]
+enum Heard {
+    /// It belongs to the request that is being spoken.
+    Words,
+    Stop,
+    End,
+    Answer(String, bool),
+    Nothing,
 }
 
 #[derive(Default)]
@@ -210,6 +244,8 @@ struct State {
     gens: u64,
     /// The program in front when the key was pressed.
     target: String,
+    /// The program that was in front when that was last decided.
+    front: String,
     /// What was said in the recording that is running.
     said: String,
     /// The AI is working on a request.
@@ -225,6 +261,29 @@ struct State {
     heard: String,
     reply: String,
     why: String,
+    /// Words are for us: from the key until the last of them is sent or the
+    /// recording is thrown away. One can still be on its way then.
+    open: bool,
+    /// The microphone is open for us.
+    mic: bool,
+    /// Open, but the person has closed it to what is said.
+    muted: bool,
+    /// A request is being spoken in a conversation: from its first word until
+    /// the pause that ends it.
+    speaking: bool,
+    /// A conversation: the microphone stays open from one request to the next,
+    /// and a pause sends what was said.
+    talk: bool,
+    talks: u64,
+    /// The pause has come: what is in `said` is a whole request.
+    ready: bool,
+    /// How the request before ended, while the next one is listened for.
+    after: &'static str,
+    /// How many requests have ended, so that the pill can tell a new reply from
+    /// the one it is already showing.
+    ends: u64,
+    /// When something was last said or done.
+    last: Option<Instant>,
 }
 
 impl State {
@@ -232,9 +291,17 @@ impl State {
         json!({
             "phase": if self.questions.is_empty() { self.phase } else { "question" },
             "app": self.target,
-            "heard": self.heard,
+            "heard": if self.phase == "listening" { &self.said } else { &self.heard },
             "text": self.reply,
             "why": self.why,
+            "after": self.after,
+            "ends": self.ends,
+            // Said while the AI is at work on what was said before.
+            "next": if self.busy { self.said.as_str() } else { "" },
+            "mic": self.mic,
+            "muted": self.muted,
+            "speaking": self.speaking,
+            "talk": self.talk,
             "question": self.questions.front().map(|q| json!({
                 "id": q.id, "what": q.what, "seconds": q.seconds,
             })),
@@ -242,13 +309,77 @@ impl State {
     }
 
     /// Nothing is being worked on any more, and this is what there is to say.
+    /// In a conversation it is said while the next request is listened for.
     fn settle(&mut self, phase: &'static str, reply: &str, why: &str) {
         self.busy = false;
         self.questions.clear();
         self.going = None;
-        self.phase = phase;
+        let over = matches!(phase, "done" | "failed" | "stopped" | "note");
+        let listens = over && self.talk && self.mic;
+        self.ends += over as u64;
+        self.phase = if listens { "listening" } else { phase };
+        self.after = if listens { phase } else { "" };
         self.reply = reply.into();
         self.why = why.into();
+        self.last = Some(Instant::now());
+    }
+
+    /// The microphone is closed for good, whatever it was open for.
+    fn hang_up(&mut self) {
+        self.open = false;
+        self.mic = false;
+        self.muted = false;
+        self.speaking = false;
+        self.talk = false;
+        self.ready = false;
+        self.said.clear();
+    }
+
+    /// One recognised piece of speech.
+    fn hear(&mut self, words: &str) -> Heard {
+        let words = words.trim();
+        if words.is_empty() || !self.open {
+            return Heard::Nothing;
+        }
+        self.last = Some(Instant::now());
+        if self.talk {
+            let bare: String = words.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
+            let bare = bare.split_whitespace().collect::<Vec<_>>().join(" ");
+            let is = |list: &[&str]| list.contains(&bare.as_str());
+            if bare.is_empty() {
+                return Heard::Nothing;
+            }
+            if is(&END_WORDS) {
+                return Heard::End;
+            }
+            if is(&STOP_WORDS) {
+                // With nothing to stop it takes back what was being said.
+                self.said.clear();
+                return if self.busy { Heard::Stop } else { Heard::Nothing };
+            }
+            if let Some(q) = self.questions.front() {
+                if is(&ALLOW_WORDS) || is(&NO_WORDS) {
+                    let read = q.asked.elapsed() >= READ_FIRST;
+                    return if read { Heard::Answer(q.id.clone(), is(&ALLOW_WORDS)) } else { Heard::Nothing };
+                }
+            }
+        }
+        if !self.said.is_empty() {
+            self.said.push(' ');
+        }
+        self.said.push_str(words);
+        self.ready = false;
+        Heard::Words
+    }
+
+    /// The next request, when one was said to the end and nothing is being
+    /// worked on.
+    fn next(&mut self) -> Option<String> {
+        if self.busy || !self.ready || self.said.is_empty() {
+            return None;
+        }
+        self.ready = false;
+        Some(std::mem::take(&mut self.said))
     }
 
     /// The microphone went on or off for a request. Answers whether there is
@@ -257,10 +388,19 @@ impl State {
     /// while the recording is still about to start.
     fn microphone(&mut self, on: bool) -> bool {
         match (on, self.phase) {
-            (true, "starting") => self.settle("listening", "", ""),
+            (true, "starting") => {
+                self.mic = true;
+                self.settle("listening", "", "");
+            }
             // The last words are still being recognised.
-            (false, "listening") => self.phase = "thinking",
+            (false, "listening") if !self.talk || self.speaking || !self.said.is_empty() => self.phase = "thinking",
+            // A conversation that ended between two requests.
+            (false, "listening") => self.settle("", "", ""),
+            (false, _) if self.mic => {}
             _ => return false,
+        }
+        if !on {
+            (self.mic, self.muted, self.speaking) = (false, false, false);
         }
         true
     }
@@ -289,7 +429,7 @@ impl State {
             }
             "question" => {
                 let seconds = e.get("seconds").and_then(Value::as_u64).unwrap_or(60);
-                self.questions.push_back(Question { id: part("id"), what: part("what"), seconds });
+                self.questions.push_back(Question { id: part("id"), what: part("what"), seconds, asked: Instant::now() });
                 // It is past thinking; not every AI says so by itself.
                 self.phase = "working";
                 true
@@ -342,7 +482,10 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     let s = crate::config::settings();
     fits(&s, &st.target)?;
     let setup = setup_of(&s, &st.target);
-    if st.live.as_ref().is_some_and(|l| l.setup == setup) {
+    // Where the AI may go to other apps, it can also be taken to one, and
+    // keeps what was said before (`submit`).
+    let fits = |l: &Live| l.setup == setup || may_go(&s) && elsewhere(&l.setup, &setup);
+    if st.live.as_ref().is_some_and(fits) {
         return Ok(());
     }
     if let Some(old) = st.live.take() {
@@ -387,7 +530,7 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
         std::thread::sleep(Duration::from_secs(20));
         let mut st = state().lock().unwrap();
         let Some(l) = st.live.as_ref().filter(|l| l.gen == gen) else { return };
-        if !st.busy && l.used.elapsed() >= IDLE {
+        if !st.busy && !st.talk && l.used.elapsed() >= IDLE {
             crate::logline(&format!("[agent] session {gen} closed after a quiet while"));
             if let Some(l) = st.live.take() {
                 l.end();
@@ -398,7 +541,19 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The same rules, for another app.
+fn elsewhere(a: &Value, b: &Value) -> bool {
+    let rules = |v: &Value| {
+        let mut v = v.clone();
+        v["app"] = Value::Null;
+        v
+    };
+    rules(a) == rules(b)
+}
+
 fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
+    let word = |k: &str| e.get(k).and_then(Value::as_str);
+    let mut esc = word("event") == Some("closed") && word("why") == Some("esc");
     let show = {
         let mut st = state().lock().unwrap();
         if st.live.as_ref().map(|l| l.gen) != Some(gen) {
@@ -410,6 +565,8 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
             // Finding, asking and opening all take their time.
             std::thread::spawn(move || go(&a, gen, &id, &name, &heard));
         }
+        // Esc is pressed for a hundred other reasons while nothing is done here.
+        esc &= st.busy;
         st.take(e)
     };
     crate::logline(&format!(
@@ -418,7 +575,12 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
         // A code such as "app" or "time". Longer ones are a program's own words.
         e.get("why").and_then(Value::as_str).filter(|w| w.len() <= 16).map(|w| format!(" ({w})")).unwrap_or_default(),
     ));
-    if show {
+    if esc {
+        // Twice Esc ends everything, so the conversation too.
+        hang_up(app, "esc");
+    }
+    let next = go_on(app);
+    if show || next {
         plate(app);
     }
 }
@@ -457,6 +619,9 @@ fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
     }
     if reply["ok"] == json!(true) {
         st.target = reply["app"].as_str().unwrap_or("").to_string();
+        if reply["front"] == json!(true) {
+            st.front = st.target.clone();
+        }
     }
     crate::logline(&match reply["why"].as_str() {
         Some(why) => format!("[agent] session {gen} did not change apps ({why})"),
@@ -504,6 +669,7 @@ fn enter(
                 id: GOING.into(),
                 what: format!("go to \"{}\"", found.names[0]),
                 seconds: 60,
+                asked: Instant::now(),
             });
             st.phase = "working";
         }
@@ -529,9 +695,9 @@ fn enter(
 // ─── From the key to the request ─────────────────────────────────────────────
 
 /// The key was pressed and the target window is captured. `false`: not in this
-/// app, the window says why, and the microphone stays closed.
-pub fn prepare(app: &AppHandle) -> bool {
-    let exe = crate::inject::target_hwnd().and_then(sys::exe_of).unwrap_or_default();
+/// app, the window says why, and the microphone stays closed. With `talk` it
+/// is a conversation that begins.
+pub fn prepare(app: &AppHandle, talk: bool) -> bool {
     let refused = {
         let mut st = state().lock().unwrap();
         // Speaking again replaces whatever is still being done.
@@ -540,21 +706,26 @@ pub fn prepare(app: &AppHandle) -> bool {
                 l.tell(json!({ "do": "stop" }));
             }
         }
+        st.hang_up();
         st.settle("starting", "", "");
-        st.said.clear();
         st.heard.clear();
+        st.open = true;
+        st.talk = talk;
+        st.talks += 1;
         let s = crate::config::settings();
-        // An app that is kept from the AI is not shared with it, but a request
-        // to go to another one can still be spoken there.
-        st.target = if may_go(&s) && allowed(&s, &exe).is_err() { String::new() } else { exe };
+        aim(&s, &mut st);
         match fits(&s, &st.target) {
             Ok(()) => None,
             Err(why) => {
+                st.talk = false;
                 st.settle("note", "", why);
                 Some(why)
             }
         }
     };
+    if talk && refused.is_none() {
+        watch_quiet(app);
+    }
     crate::panels::place_agent(crate::inject::target_hwnd().and_then(sys::middle_of));
     let a = app.clone();
     // On its own thread either way: this runs where the hotkeys are served,
@@ -576,27 +747,147 @@ pub fn prepare(app: &AppHandle) -> bool {
     refused.is_none()
 }
 
-/// One recognised piece of the request.
-pub fn hear(words: &str) {
-    let mut st = state().lock().unwrap();
-    let words = words.trim();
-    if !words.is_empty() {
-        if !st.said.is_empty() {
-            st.said.push(' ');
+/// The app the request is for: the one in front. An app that is kept from the
+/// AI is not shared with it, but a request to go to another one can still be
+/// spoken there.
+fn aim(s: &Value, st: &mut State) {
+    let exe = crate::inject::target_hwnd().and_then(sys::exe_of).unwrap_or_default();
+    st.front = exe.clone();
+    st.target = if may_go(s) && allowed(s, &exe).is_err() { String::new() } else { exe };
+}
+
+/// How long a pause sends what was said, when the key starts a conversation.
+pub fn pause_ms() -> Option<u64> {
+    let s = crate::config::settings();
+    let talk = s.get("agentTalk").and_then(Value::as_bool) == Some(true);
+    talk.then(|| s.get("agentPause").and_then(Value::as_u64).unwrap_or(2) * 1000)
+}
+
+/// Is a conversation going on?
+pub fn talking() -> bool {
+    state().lock().unwrap().talk
+}
+
+/// Is there something its own shortcuts are for, to mute and to stop?
+pub fn active() -> bool {
+    let st = state().lock().unwrap();
+    st.mic || st.busy
+}
+
+fn watch_quiet(app: &AppHandle) {
+    let a = app.clone();
+    let mine = state().lock().unwrap().talks;
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let over = {
+            let st = state().lock().unwrap();
+            if !st.talk || st.talks != mine {
+                return;
+            }
+            !st.busy && st.said.is_empty() && st.last.is_none_or(|t| t.elapsed() >= QUIET)
+        };
+        if over {
+            hang_up(&a, "quiet");
+            return;
         }
-        st.said.push_str(words);
+    });
+}
+
+/// End a conversation; nothing when there is none.
+fn hang_up(app: &AppHandle, why: &str) {
+    if talking() {
+        crate::relay::cancel(app, why);
     }
+}
+
+/// Somebody began to speak.
+pub fn speaking(app: &AppHandle) {
+    {
+        let mut st = state().lock().unwrap();
+        if !st.mic || st.speaking {
+            return;
+        }
+        st.speaking = true;
+        st.last = Some(Instant::now());
+    }
+    plate(app);
+}
+
+/// One recognised piece of speech.
+pub fn hear(app: &AppHandle, words: &str) {
+    let heard = state().lock().unwrap().hear(words);
+    match heard {
+        Heard::Nothing => {}
+        Heard::Words => {
+            if talking() {
+                plate(app); // what was understood shows while it is still being said
+            }
+        }
+        Heard::Stop => stop(app),
+        Heard::End => hang_up(app, "said so"),
+        Heard::Answer(id, yes) => answer(app, &id, yes),
+    }
+}
+
+/// The person has paused long enough for what they said to be a whole request.
+/// It can also have been a noise, or a word that is already dealt with.
+pub fn turn(app: &AppHandle) {
+    {
+        let mut st = state().lock().unwrap();
+        if !st.talk {
+            return;
+        }
+        st.speaking = false;
+        st.ready = !st.said.is_empty();
+    }
+    go_on(app);
+    plate(app);
+}
+
+/// Send the next request of a conversation if there is one. What was said
+/// while the AI was working has waited for it to be done.
+fn go_on(app: &AppHandle) -> bool {
+    let mut st = state().lock().unwrap();
+    let Some(said) = st.next() else { return false };
+    // The person may have gone to another app since. Where they have not, the AI
+    // stays where it is: that can be an app Windows kept in the background.
+    crate::inject::capture_foreground_target();
+    let front = crate::inject::target_hwnd().and_then(sys::exe_of).unwrap_or_default();
+    if !same_app(&front, &st.front) && !same_app(&front, &own()) {
+        aim(&crate::config::settings(), &mut st);
+    }
+    submit(app, &mut st, said);
+    true
+}
+
+/// The microphone's own switch, on the pill and as a shortcut. Muted, nothing
+/// that is said is recorded; what was said before is still a request.
+pub fn mute(app: &AppHandle) {
+    let muted = {
+        let mut st = state().lock().unwrap();
+        if !st.mic {
+            return;
+        }
+        st.muted = !st.muted;
+        st.last = Some(Instant::now());
+        st.muted
+    };
+    crate::logline(&format!("[agent] microphone {}", if muted { "muted" } else { "open" }));
+    crate::relay::mute(app, muted);
+    plate(app);
 }
 
 /// The recording was thrown away.
 pub fn forget(app: &AppHandle) {
     {
         let mut st = state().lock().unwrap();
-        st.said.clear();
-        if !matches!(st.phase, "starting" | "listening" | "thinking") || st.busy {
+        let was_ours = st.mic || st.talk;
+        st.hang_up();
+        if !st.busy && matches!(st.phase, "starting" | "listening" | "thinking") {
+            st.settle("", "", "");
+        } else if !was_ours {
             return;
         }
-        st.settle("", "", "");
     }
     plate(app);
 }
@@ -613,9 +904,13 @@ pub fn listening(app: &AppHandle, on: bool) {
 
 /// The recorder or the speech model reported a fault while a request was being
 /// spoken. Once the AI is at work a fault is not about the request any more.
-pub fn not_heard(app: &AppHandle) {
+/// With `live` the microphone is still open, and only this piece is lost.
+pub fn not_heard(app: &AppHandle, live: bool) {
     {
         let mut st = state().lock().unwrap();
+        if !live {
+            st.hang_up();
+        }
         if st.busy || !matches!(st.phase, "starting" | "listening" | "thinking") {
             return;
         }
@@ -635,7 +930,23 @@ pub fn level(app: &AppHandle, v: f64) {
 pub fn finish(app: &AppHandle) {
     {
         let mut st = state().lock().unwrap();
-        let said = std::mem::take(&mut st.said);
+        let (said, talk) = (std::mem::take(&mut st.said), st.talk);
+        st.hang_up();
+        if st.busy {
+            // The conversation ended while the AI is at work. What was said
+            // meanwhile is the last request of it.
+            st.said = said;
+            st.ready = true;
+            drop(st);
+            plate(app);
+            return;
+        }
+        if talk && said.is_empty() {
+            st.settle("", "", "");
+            drop(st);
+            plate(app);
+            return;
+        }
         if said.is_empty() {
             // A fault is already shown, or the recording was thrown away.
             if !matches!(st.phase, "starting" | "listening" | "thinking") {
@@ -646,21 +957,33 @@ pub fn finish(app: &AppHandle) {
             plate(app);
             return;
         }
-        crate::logline(&format!("[agent] a request of {} chars", said.chars().count()));
-        let sent = ensure(app, &mut st).and_then(|()| {
-            let order = json!({ "do": "ask", "text": said });
-            if st.live.as_mut().is_some_and(|l| l.tell(order)) { Ok(()) } else { Err("error") }
-        });
-        st.heard = said;
-        match sent {
-            Ok(()) => {
-                st.busy = true;
-                st.phase = "thinking";
-            }
-            Err(why) => st.settle("failed", "", why),
-        }
+        submit(app, &mut st, said);
     }
     plate(app);
+}
+
+fn submit(app: &AppHandle, st: &mut State, said: String) {
+    crate::logline(&format!("[agent] a request of {} chars", said.chars().count()));
+    let sent = ensure(app, st).and_then(|()| {
+        let target = st.target.clone();
+        let Some(l) = st.live.as_mut() else { return Err("error") };
+        let mut order = json!({ "do": "ask", "text": said });
+        if l.setup["switch"] == json!(true) {
+            order["app"] = json!(target);
+        }
+        l.setup["app"] = json!(target);
+        if l.tell(order) { Ok(()) } else { Err("error") }
+    });
+    st.heard = said;
+    match sent {
+        Ok(()) => {
+            st.busy = true;
+            st.phase = "thinking";
+            st.after = "";
+            st.last = Some(Instant::now());
+        }
+        Err(why) => st.settle("failed", "", why),
+    }
 }
 
 pub fn stop(app: &AppHandle) {
@@ -675,6 +998,7 @@ pub fn stop(app: &AppHandle) {
         if let Some(l) = st.live.as_mut() {
             l.tell(json!({ "do": "stop" }));
         }
+        st.said.clear();
         st.settle("stopped", "", "");
     }
     plate(app);
@@ -704,6 +1028,9 @@ pub fn answer(app: &AppHandle, id: &str, yes: bool) {
 /// A setting changed. A session that was started under other rules ends now,
 /// also in the middle of a request: switching something off has to mean it.
 pub fn settings_changed(app: &AppHandle) {
+    if !enabled_in(&crate::config::settings()) {
+        hang_up(app, "switched off");
+    }
     let closed = {
         let mut st = state().lock().unwrap();
         let s = crate::config::settings();
@@ -716,7 +1043,12 @@ pub fn settings_changed(app: &AppHandle) {
             if let Some(l) = st.live.take() {
                 l.end();
             }
-            st.settle("", "", "");
+            // The next request starts a session under the new rules.
+            if st.talk && st.mic {
+                st.settle("stopped", "", "");
+            } else {
+                st.settle("", "", "");
+            }
             true
         }
     };
@@ -760,6 +1092,7 @@ fn plate(app: &AppHandle) {
     if let Some(events) = app.try_state::<std::sync::Arc<crate::events::Events>>() {
         tell_plate(&events);
     }
+    crate::relay::agent_keys(app);
 }
 
 /// The pill's own X, or its time is up. Only a state that is over can be put
@@ -1067,6 +1400,69 @@ mod tests {
         assert!(st.take(&json!({ "event": "done", "text": "Sent." })));
         assert!(!st.microphone(true) && !st.microphone(false));
         assert_eq!(st.plate()["phase"], "done");
+    }
+
+    /// A conversation whose microphone is open.
+    fn conversation() -> State {
+        let mut st = State { phase: "starting", open: true, talk: true, ..State::default() };
+        assert!(st.microphone(true));
+        st
+    }
+
+    #[test]
+    fn a_conversation_goes_from_one_request_to_the_next() {
+        let mut st = conversation();
+        assert_eq!(st.hear("Open the calculator"), Heard::Words);
+        assert_eq!(st.next(), None, "the person has not paused yet");
+        st.ready = true;
+        assert_eq!(st.hear("and add two and two. "), Heard::Words);
+        assert_eq!(st.next(), None, "they went on speaking");
+        st.ready = true;
+        assert_eq!(st.next().as_deref(), Some("Open the calculator and add two and two."));
+        (st.busy, st.phase) = (true, "thinking");
+        // What is said meanwhile waits for its turn.
+        assert_eq!(st.hear("Now times three"), Heard::Words);
+        st.ready = true;
+        assert_eq!(st.next(), None);
+        st.take(&json!({ "event": "done", "text": "Four." }));
+        assert_eq!((st.phase, st.after, st.reply.as_str()), ("listening", "done", "Four."));
+        assert_eq!(st.plate()["heard"], "Now times three");
+        assert_eq!(st.next().as_deref(), Some("Now times three"));
+        // The microphone closes: what comes back then is an ordinary reply.
+        (st.busy, st.phase) = (true, "thinking");
+        st.hang_up();
+        st.take(&json!({ "event": "done", "text": "Twelve." }));
+        assert_eq!((st.phase, st.after), ("done", ""));
+    }
+
+    #[test]
+    fn stop_allow_and_no_are_words_of_their_own_only_in_a_conversation() {
+        let mut st = conversation();
+        st.hear("delete the");
+        assert_eq!(st.hear("Stop."), Heard::Nothing);
+        assert!(st.said.is_empty(), "taken back");
+        st.busy = true;
+        assert_eq!(st.hear("Stani!"), Heard::Stop);
+        assert_eq!(st.hear("stop the music"), Heard::Words);
+        assert_eq!(st.hear("Stop listening."), Heard::End);
+        st.take(&json!({ "event": "question", "id": "k1", "what": "press button" }));
+        assert_eq!(st.hear("Allow"), Heard::Nothing, "nobody can have read it yet");
+        st.questions[0].asked = Instant::now() - READ_FIRST;
+        assert_eq!(st.hear("Yes."), Heard::Words);
+        assert_eq!(st.hear("Allow."), Heard::Answer("k1".into(), true));
+        assert_eq!(st.hear("Ne"), Heard::Answer("k1".into(), false));
+        let mut once = State { phase: "listening", open: true, ..State::default() };
+        assert_eq!(once.hear("stop"), Heard::Words);
+        once.hang_up();
+        assert_eq!(once.hear("the rest of what was thrown away"), Heard::Nothing);
+        assert!(once.said.is_empty());
+    }
+
+    #[test]
+    fn another_app_is_no_reason_for_a_new_session_but_another_rule_is() {
+        let a = json!({ "app": "Excel", "limits": { "send": "ask" } });
+        assert!(elsewhere(&a, &json!({ "app": "Word", "limits": { "send": "ask" } })));
+        assert!(!elsewhere(&a, &json!({ "app": "Excel", "limits": { "send": "never" } })));
     }
 
     #[test]

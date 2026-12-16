@@ -138,12 +138,16 @@ pub fn default_settings() -> Value {
         "hotkeyPauseResume": [],
         "hotkeyCancel": ["Escape"],
         "hotkeyAgent": [DEFAULT_AGENT_HOTKEY],
+        "hotkeyAgentMute": [DEFAULT_MUTE_HOTKEY],
+        "hotkeyAgentStop": [DEFAULT_STOP_HOTKEY],
         // AI control (agent.rs). Off, and nothing of it runs, until somebody
         // switches it on. Which AI, which apps, and what it may see and do.
         "agentEnabled": false,
         "agentAi": "claude",
         "agentModel": "sonnet",
         "agentEffort": "",
+        "agentTalk": false,
+        "agentPause": 2,
         "agentProvider": "",
         "agentCommand": "",
         "agentSight": "app",
@@ -683,7 +687,9 @@ pub fn migrate(raw: &Value) -> Value {
     let cancel = crate::hotkeys::accelerator_list(merged.get("hotkeyCancel"))
         .unwrap_or_else(|| vec!["Escape".to_string()]);
     merged.insert("hotkeyCancel".to_string(), json!(cancel));
-    merged.insert("hotkeyAgent".to_string(), json!(agent_hotkey(merged.get("hotkeyAgent"))));
+    for (key, at_first) in AGENT_HOTKEYS {
+        merged.insert(key.to_string(), json!(agent_hotkey(merged.get(key), at_first)));
+    }
     migrate_hotkey_profiles(&mut merged);
     migrate_agent(&mut merged);
     let sensitivity_ok = merged
@@ -875,17 +881,28 @@ pub fn settings() -> Value {
 // Switching puts another profile's set at the top level.
 
 /// The settings a shortcut profile holds.
-pub const PROFILE_HOTKEYS: [&str; 5] =
-    ["hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyCancel", "hotkeyAgent"];
+pub const PROFILE_HOTKEYS: [&str; 7] = [
+    "hotkeyToggleRecord", "hotkeyToggleCloud", "hotkeyPauseResume", "hotkeyCancel", "hotkeyAgent", "hotkeyAgentMute",
+    "hotkeyAgentStop",
+];
 
 /// The key for AI control, until another is picked. Held only while the
 /// feature is on.
 const DEFAULT_AGENT_HOTKEY: &str = "Control+Alt+J";
+/// Its keys to mute the microphone and to stop, held only while it listens or
+/// works.
+const DEFAULT_MUTE_HOTKEY: &str = "Control+Alt+M";
+const DEFAULT_STOP_HOTKEY: &str = "Control+Alt+X";
+const AGENT_HOTKEYS: [(&str, &str); 3] = [
+    ("hotkeyAgent", DEFAULT_AGENT_HOTKEY),
+    ("hotkeyAgentMute", DEFAULT_MUTE_HOTKEY),
+    ("hotkeyAgentStop", DEFAULT_STOP_HOTKEY),
+];
 
 /// As with the cancel key: not there means a config from before it existed,
 /// and an empty list means it was emptied on purpose.
-fn agent_hotkey(v: Option<&Value>) -> Vec<String> {
-    crate::hotkeys::accelerator_list(v).unwrap_or_else(|| vec![DEFAULT_AGENT_HOTKEY.to_string()])
+fn agent_hotkey(v: Option<&Value>, at_first: &str) -> Vec<String> {
+    crate::hotkeys::accelerator_list(v).unwrap_or_else(|| vec![at_first.to_string()])
 }
 
 /// AI control's settings, each held to what it can be. A value nobody knows —
@@ -908,7 +925,7 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
             merged.insert(key.into(), json!(otherwise));
         }
     }
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch"] {
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
@@ -928,6 +945,9 @@ fn migrate_agent(merged: &mut Map<String, Value>) {
     }
     if !matches!(merged.get("agentMaxMinutes").and_then(Value::as_i64), Some(1 | 2 | 5)) {
         merged.insert("agentMaxMinutes".into(), json!(2));
+    }
+    if !matches!(merged.get("agentPause").and_then(Value::as_i64), Some(1..=3)) {
+        merged.insert("agentPause".into(), json!(2));
     }
 }
 
@@ -949,7 +969,9 @@ fn profile_hotkeys(from: Option<&Value>) -> Value {
         "hotkeyToggleCloud": crate::hotkeys::accelerators(get("hotkeyToggleCloud")),
         "hotkeyPauseResume": crate::hotkeys::accelerators(get("hotkeyPauseResume")),
         "hotkeyCancel": cancel,
-        "hotkeyAgent": agent_hotkey(get("hotkeyAgent")),
+        "hotkeyAgent": agent_hotkey(get("hotkeyAgent"), DEFAULT_AGENT_HOTKEY),
+        "hotkeyAgentMute": agent_hotkey(get("hotkeyAgentMute"), DEFAULT_MUTE_HOTKEY),
+        "hotkeyAgentStop": agent_hotkey(get("hotkeyAgentStop"), DEFAULT_STOP_HOTKEY),
     })
 }
 
@@ -2364,8 +2386,12 @@ mod profile_tests {
         // Everybody gets its key, in every profile, and may empty it.
         assert_eq!(s["hotkeyAgent"], json!(["Control+Alt+J"]));
         assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyAgent"], json!(["Control+Alt+J"]));
-        let s = migrate(&json!({ "hotkeyAgent": [] }));
+        assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyAgentMute"], json!(["Control+Alt+M"]));
+        assert_eq!(s["agentTalk"], json!(false));
+        let s = migrate(&json!({ "hotkeyAgent": [], "hotkeyAgentStop": [] }));
         assert_eq!(s["hotkeyAgent"], json!([]));
+        assert_eq!(s["hotkeyAgentStop"], json!([]));
+        assert_eq!(s["hotkeyAgentMute"], json!(["Control+Alt+M"]));
     }
 
     #[test]
@@ -2373,7 +2399,7 @@ mod profile_tests {
         let s = migrate(&json!({
             "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
             "agentSight": "everything", "agentSwitch": "on", "agentEffort": "most",
-            "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600,
+            "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600, "agentTalk": "yes", "agentPause": 0,
             "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
         }));
         assert_eq!(s["agentEnabled"], json!(false));
@@ -2386,6 +2412,8 @@ mod profile_tests {
         assert_eq!(s["agentPictures"], json!(false));
         assert_eq!(s["agentType"], json!(false));
         assert_eq!(s["agentMaxMinutes"], json!(2));
+        assert_eq!(s["agentTalk"], json!(false));
+        assert_eq!(s["agentPause"], json!(2));
         assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
         assert_eq!(s["agentApps"], json!([]));
         // An emptied never-list stays empty: it is the person's.

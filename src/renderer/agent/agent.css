@@ -1,15 +1,14 @@
 /* ─── AI control's pill ──────────────────────────────────────────────────────
-   The pill of Freefall's Mac app, in its own measures: a 26 pt capsule (34 when
-   it asks), a 6 pt dot, 12 pt semibold, an 18 pt stop button, its colours for
-   light and dark, its springs. --k makes all of it a little larger, because it
-   hangs at the top of the screen and not beside the pointer.
+   The pill of Freefall's Mac app, a little larger, because it hangs at the top
+   of the screen and not beside the pointer. Every measure is a whole pixel, and
+   the round buttons sit 5 px from the edge all the way round its end, because
+   the capsule is 32 high and they are 22.
 
    The Mac blurs what is behind the capsule. A window cannot do that here in the
    shape of a capsule, so the ground is nearly solid instead of see-through:
    text behind it must not mix with the text on it. */
 
 .ag-stage {
-  --k: 1.2;
   --ag-ink: #F3F4F7;
   --ag-ink2: #A4A9B5;
   --ag-ground: rgba(30, 32, 40, 0.98);
@@ -18,7 +17,6 @@
   --ag-sky: #7EAFFF;
   --ag-hold: #FFBB2E;
   --ag-cutaway: #FF5577;
-  --ag-landed: #38C98B;
   --ag-buddy: linear(0, 0.068, 0.222, 0.404, 0.579, 0.728, 0.845, 0.929, 0.985, 1.018, 1.034, 1.038, 1.036, 1.031, 1.024, 1.017, 1.011, 1.006, 1.003, 1.001, 0.999, 0.999, 1);
   --ag-snappy: linear(0, 0.067, 0.212, 0.381, 0.542, 0.679, 0.788, 0.869, 0.926, 0.964, 0.988, 1.002, 1.008, 1.011, 1.011, 1.01, 1.008, 1.006, 1.004, 1.003, 1.002, 1.001, 1);
   position: fixed;
@@ -26,7 +24,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: calc(7px * var(--k));
+  gap: 8px;
   padding-top: 10px;
   font-family: var(--sv-font-sans);
   color: var(--ag-ink);
@@ -45,7 +43,6 @@
   --ag-sky: #5E9BFF;
   --ag-hold: #F2A600;
   --ag-cutaway: #E3365A;
-  --ag-landed: #1FA971;
 }
 .ag-stage.in { opacity: 1; transform: none; }
 
@@ -55,58 +52,67 @@
   box-shadow: 0 0 0 0.5px var(--ag-edge), 0 6px 18px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 .ag-pill {
+  position: relative;
   flex: none;
-  height: calc(26px * var(--k));
-  border-radius: 999px;
+  height: 32px;
+  border-radius: 20px;
   overflow: hidden;
-  transition: width 600ms var(--ag-buddy), height 600ms var(--ag-buddy);
+  transition: width 520ms var(--ag-buddy), height 520ms var(--ag-buddy);
 }
-.ag-pill.ag-question { height: calc(34px * var(--k)); }
+.ag-pill.ag-question { height: 40px; }
 .ag-inner { width: max-content; height: 100%; }
 .ag-row {
   display: flex;
   align-items: center;
-  gap: calc(7px * var(--k));
+  gap: 8px;
   height: 100%;
-  padding: 0 calc(4px * var(--k)) 0 calc(10px * var(--k));
+  padding: 0 5px 0 6px;
   animation: ag-swap 220ms ease-out;
 }
-.ag-ask { gap: calc(8px * var(--k)); padding: 0 calc(6px * var(--k)); }
+.ag-row > i { flex: none; margin-left: 4px; }
+.ag-ask { gap: 10px; padding: 0 7px; }
 @keyframes ag-swap { from { opacity: 0; } }
 
-.ag-dot {
+/* The letter off the bubble. It is lit only while somebody is listened to. */
+.ag-mark {
   position: relative;
   flex: none;
-  width: calc(6px * var(--k));
-  height: calc(6px * var(--k));
-  border-radius: 50%;
-  background: var(--ag-canopy);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ag-ink);
+  transition: color 220ms ease-out;
 }
-.ag-done .ag-dot { background: var(--ag-landed); }
-.ag-stopped .ag-dot, .ag-note .ag-dot { background: var(--ag-hold); }
-.ag-failed .ag-dot { background: var(--ag-cutaway); }
-.ag-listening .ag-dot { animation: ag-breathe 1.2s ease-in-out infinite; }
-/* The Mac's rings follow the voice; here they are the halo of the dot. */
-.ag-listening .ag-dot::after {
+.ag-mark svg { position: relative; display: block; }
+.ag-mark::before {
   content: '';
   position: absolute;
-  inset: 0;
+  inset: 1px;
   border-radius: 50%;
   background: var(--ag-canopy);
-  opacity: 0.3;
-  transform: scale(calc(1 + 1.8 * var(--level, 0)));
-  transition: transform 90ms linear;
+  opacity: 0;
+  transform: scale(calc(1 + 0.45 * var(--level, 0)));
+  transition: transform 110ms linear, opacity 220ms ease-out;
 }
-@keyframes ag-breathe { 50% { background-color: color-mix(in srgb, var(--ag-canopy) 45%, transparent); } }
+.ag-live .ag-mark { color: var(--ag-canopy); }
+.ag-live .ag-mark::before { opacity: 0.2; }
+.ag-ready .ag-mark { animation: ag-wait 2.6s ease-in-out infinite; }
+.ag-muted .ag-mark, .ag-stopped .ag-mark, .ag-note .ag-mark { color: var(--ag-ink2); }
+.ag-failed .ag-mark { color: var(--ag-cutaway); }
+@keyframes ag-wait { 50% { opacity: 0.5; } }
 
 .ag-word {
   position: relative;
-  font-size: calc(12px * var(--k));
+  font-size: 14px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 20px;
   white-space: nowrap;
+  animation: ag-word 200ms ease-out;
 }
-.ag-step { max-width: calc(220px * var(--k)); overflow: hidden; text-overflow: ellipsis; }
+@keyframes ag-word { from { opacity: 0; transform: translateY(4px); } }
+.ag-muted .ag-word, .ag-ready .ag-word { color: var(--ag-ink2); }
+.ag-step { max-width: 264px; overflow: hidden; text-overflow: ellipsis; }
 .ag-thinking .ag-word::after {
   content: attr(data-word);
   position: absolute;
@@ -117,63 +123,79 @@
 }
 @keyframes ag-shimmer { from { mask-position: -100% 0; } to { mask-position: 200% 0; } }
 
+.ag-ends {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: flex;
+  gap: 4px;
+}
 .ag-round {
   flex: none;
   display: grid;
   place-items: center;
-  width: calc(18px * var(--k));
-  height: calc(18px * var(--k));
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: color-mix(in srgb, var(--ag-ink) 10%, transparent);
   color: var(--ag-ink);
   cursor: pointer;
+  transition: background-color 160ms ease-out, color 160ms ease-out;
+  animation: ag-pop 260ms var(--ag-snappy);
 }
-.ag-round + .ag-round { margin-left: calc(-3px * var(--k)); }
+@keyframes ag-pop { from { opacity: 0; transform: scale(0.6); } }
 .ag-round:hover { background: color-mix(in srgb, var(--ag-ink) 20%, transparent); }
-.ag-square { width: calc(7px * var(--k)); height: calc(7px * var(--k)); border-radius: calc(1.5px * var(--k)); background: var(--ag-ink); }
+.ag-round.ag-off { background: color-mix(in srgb, var(--ag-cutaway) 22%, transparent); color: var(--ag-cutaway); }
+.ag-round.ag-off:hover { background: color-mix(in srgb, var(--ag-cutaway) 34%, transparent); }
+.ag-square { width: 8px; height: 8px; border-radius: 2px; background: var(--ag-ink); }
 
-.ag-ring { position: relative; flex: none; display: grid; place-items: center; width: calc(22px * var(--k)); height: calc(22px * var(--k)); }
+.ag-ring { position: relative; flex: none; display: grid; place-items: center; width: 26px; height: 26px; }
 .ag-ring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
 .ag-ring circle { fill: none; stroke-width: 2.2; }
 .ag-ring-bed { stroke: color-mix(in srgb, var(--ag-ink) 12%, transparent); }
 .ag-ring-left { stroke: var(--ag-hold); stroke-linecap: round; transition: stroke-dashoffset 200ms linear; }
-.ag-ring span { font-family: var(--sv-font-mono); font-size: calc(10px * var(--k)); font-weight: 600; }
+.ag-ring span { font-family: var(--sv-font-mono); font-size: 12px; font-weight: 600; }
 
-.ag-line { flex: none; width: 1px; height: calc(18px * var(--k)); background: color-mix(in srgb, var(--ag-ink) 16%, transparent); }
+.ag-line { width: 1px; height: 22px; background: color-mix(in srgb, var(--ag-ink) 16%, transparent); }
+.ag-ask > .ag-line { margin-left: 0; }
 .ag-text {
   flex: none;
-  height: calc(22px * var(--k));
-  padding: 0 calc(9px * var(--k));
+  height: 26px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 13px;
   background: transparent;
   color: var(--ag-ink);
-  font: 600 calc(12px * var(--k)) / 1 var(--sv-font-sans);
+  font: 600 14px / 1 var(--sv-font-sans);
   cursor: pointer;
+  transition: background-color 160ms ease-out;
 }
 .ag-no { background: color-mix(in srgb, var(--ag-ink) 7%, transparent); }
-.ag-yes { margin-left: calc(-4px * var(--k)); color: var(--ag-canopy); }
+.ag-yes { margin-left: -5px; color: var(--ag-canopy); }
 .ag-text:hover { background: color-mix(in srgb, var(--ag-ink) 14%, transparent); }
 
 .ag-bubble {
-  max-width: calc(300px * var(--k));
+  max-width: 360px;
   max-height: 150px;
   overflow-y: auto;
-  padding: calc(8px * var(--k)) calc(12px * var(--k));
-  border-radius: calc(14px * var(--k));
-  font-size: calc(12.5px * var(--k));
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 15px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 21px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
   animation: ag-drop 400ms var(--ag-snappy);
+  transition: opacity 160ms ease-out, transform 160ms ease-out, color 220ms ease-out;
 }
 @keyframes ag-drop { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+.ag-bubble.out { opacity: 0; transform: translateY(-4px); }
 /* What was understood is quieter than what is answered. */
-.ag-bubble.ag-thinking, .ag-bubble.ag-working { color: var(--ag-ink2); }
+.ag-bubble.ag-quiet { color: var(--ag-ink2); }
+.ag-next { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--ag-ink) 12%, transparent); }
 .ag-bubble::-webkit-scrollbar { width: 6px; }
 .ag-bubble::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ag-ink) 20%, transparent); border-radius: 3px; }
 
@@ -182,5 +204,5 @@
 @keyframes ag-shake { 20% { transform: translateX(-5px); } 45% { transform: translateX(4px); } 70% { transform: translateX(-2px); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .ag-stage, .ag-stage *, .ag-stage *::after { animation: none !important; transition-duration: 1ms !important; }
+  .ag-stage, .ag-stage *, .ag-stage *::before, .ag-stage *::after { animation: none !important; transition-duration: 1ms !important; }
 }

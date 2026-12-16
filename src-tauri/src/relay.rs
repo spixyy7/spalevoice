@@ -53,9 +53,14 @@ struct State {
     /// The cancel accelerators, while they are held; empty when none is. See
     /// `arm_cancel`.
     cancel_armed: Vec<String>,
+    /// AI control's keys to mute and to stop, while they are held: only while
+    /// it listens or works. See `agent_keys`.
+    agent_armed: Vec<String>,
     /// A shortcut field in Settings is listening. See `suspend_hotkeys`.
     hotkeys_suspended: bool,
     suspend_gen: u64,
+    /// How many times every hotkey was let go and taken again.
+    registered_gen: u64,
     /// The next recording to open is for the AI. Set by the press.
     agent_next: bool,
     /// The recording that opened last is for the AI. Taken from `agent_next`
@@ -156,9 +161,18 @@ fn events(app: &AppHandle) -> Option<std::sync::Arc<crate::events::Events>> {
 /// the settings window and the bubble each start their own recorder against the
 /// same microphone.
 fn to_engine(app: &AppHandle, channel: &str) {
+    tell_engine(app, channel, serde_json::Value::Null);
+}
+
+fn tell_engine(app: &AppHandle, channel: &str, what: serde_json::Value) {
     if let Some(e) = events(app) {
-        e.emit_to("engine", channel, serde_json::Value::Null);
+        e.emit_to("engine", channel, what);
     }
+}
+
+/// Close the open microphone to what is said, or open it again.
+pub fn mute(app: &AppHandle, on: bool) {
+    tell_engine(app, "dictation:mute", serde_json::json!(on));
 }
 
 // ─── Language ────────────────────────────────────────────────────────────────
@@ -226,9 +240,11 @@ pub fn set_recording(app: &AppHandle, on: bool) {
     if !changed {
         return;
     }
-    if on {
+    // A conversation with the AI is open for minutes, and the cancel key is
+    // Escape for most people: it has to stay theirs. Stop has its own key.
+    if on && !(for_agent() && crate::agent::talking()) {
         arm_cancel(app);
-    } else {
+    } else if !on {
         disarm_cancel(app);
     }
     if for_agent() {
@@ -252,6 +268,13 @@ pub fn session_tail() -> String {
     state().lock().unwrap().tail.text.clone()
 }
 
+
+/// Is somebody dictating? A request to the AI is a recording too, and no
+/// dictation.
+pub fn dictating() -> bool {
+    let s = state().lock().unwrap();
+    s.recording && !s.agent_now
+}
 
 /// Is what the engine is delivering meant for the AI?
 pub fn for_agent() -> bool {
@@ -278,7 +301,7 @@ fn scopeguard<F: FnMut()>(f: F) -> ScopeGuard<F> {
 
 /// The gate and the setup every entry point shares. `false` means the request
 /// was refused and the caller must do nothing further.
-fn begin_request(app: &AppHandle, source: Source) -> bool {
+fn begin_request(app: &AppHandle, source: Source, talk: bool) -> bool {
     let started = std::time::Instant::now();
     let _guard = scopeguard(move || {
         let ms = started.elapsed().as_millis();
@@ -288,7 +311,8 @@ fn begin_request(app: &AppHandle, source: Source) -> bool {
     });
     {
         let s = state().lock().unwrap();
-        if s.paused || s.fullscreen_paused {
+        // What is already running can always be ended.
+        if (s.paused || s.fullscreen_paused) && !s.recording {
             crate::logline(&format!(
                 "[dictation] {} — ignoring {}",
                 if s.paused { "paused" } else { "fullscreen" },
@@ -306,7 +330,7 @@ fn begin_request(app: &AppHandle, source: Source) -> bool {
     if source == Source::Agent {
         // It has a pill of its own at the top of the screen (agent.rs); the
         // floating one belongs to dictation and stays as it is.
-        return recording() || crate::agent::prepare(app);
+        return recording() || crate::agent::prepare(app, talk);
     }
     if crate::config::settings()
         .get("cloudEnabled")
@@ -318,16 +342,30 @@ fn begin_request(app: &AppHandle, source: Source) -> bool {
     true
 }
 
+/// A dictation takes the microphone over from a conversation with the AI: the
+/// next words are to be typed, and must not become a request.
+fn take_over(app: &AppHandle, source: Source) {
+    if source != Source::Agent && recording() && for_agent() && crate::agent::talking() {
+        cancel(app, "dictation");
+        // The engine is told first, so by the time it opens the microphone
+        // again that recording is over; the host must not wait to hear it.
+        set_recording(app, false);
+    }
+}
+
 pub fn toggle(app: &AppHandle, source: Source) {
     if wrong_recording(source) {
         return;
     }
-    if !begin_request(app, source) {
+    take_over(app, source);
+    // AI control can stay open from one request to the next.
+    let pause = if source == Source::Agent { crate::agent::pause_ms() } else { None };
+    if !begin_request(app, source, pause.is_some()) {
         return;
     }
     crate::logline(&format!("[dictation] {} -> toggle", source.name()));
     arm_feedback(app);
-    to_engine(app, "dictation:toggle");
+    tell_engine(app, "dictation:toggle", pause.map_or(serde_json::Value::Null, |ms| serde_json::json!({ "pause": ms })));
 }
 
 /// The AI's key during an ordinary dictation does nothing: ending the dictation
@@ -351,7 +389,9 @@ pub fn hold_start(app: &AppHandle, source: Source) {
     if wrong_recording(source) {
         return;
     }
-    if !begin_request(app, source) {
+    take_over(app, source);
+    // Held down is one request: letting go ends it.
+    if !begin_request(app, source, false) {
         return;
     }
     crate::logline(&format!("[dictation] {} -> holdStart", source.name()));
@@ -458,7 +498,12 @@ pub fn register_all_hotkeys(app: &AppHandle) {
     // `unregister_all` took the cancel key with it. Forgetting that here would
     // leave a dictation that is already running with no way out, because arming
     // would believe it was still held.
-    state().lock().unwrap().cancel_armed.clear();
+    {
+        let mut s = state().lock().unwrap();
+        s.cancel_armed.clear();
+        s.agent_armed.clear();
+        s.registered_gen += 1;
+    }
     if state().lock().unwrap().hotkeys_suspended {
         crate::logline("[hotkeys] held back while Settings listens for a new one");
         return;
@@ -525,9 +570,10 @@ pub fn register_all_hotkeys(app: &AppHandle) {
         );
     }
 
-    if recording() {
+    if recording() && !(for_agent() && crate::agent::talking()) {
         arm_cancel(app);
     }
+    agent_keys(app);
 }
 
 /// While a shortcut field in Settings is listening, every hotkey is let go.
@@ -580,6 +626,16 @@ pub const HELD_HOTKEYS: [&str; 4] = ["hotkeyToggleRecord", "hotkeyToggleCloud", 
 
 type Handler = std::sync::Arc<dyn Fn() + Send + Sync>;
 
+/// How long a binding is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Always,
+    /// While somebody dictates: the cancel key.
+    Dictation,
+    /// While AI control listens or works: its keys to mute and to stop.
+    Agent,
+}
+
 /// Everything bound to one keyboard accelerator.
 ///
 /// The OS hands a key combination to one taker, once. One press and three
@@ -589,17 +645,16 @@ type Handler = std::sync::Arc<dyn Fn() + Send + Sync>;
 /// count is complete. The plugin registers with
 /// MOD_NOREPEAT, so holding the keys down is one press, never several.
 struct KeyGroup {
-    /// Each binding's press count, what it does, and whether it is the cancel
-    /// key's — which comes and goes with every dictation, and must leave the
-    /// rest of the group behind when it goes.
-    bindings: Vec<(u32, Handler, bool)>,
+    /// Each binding's press count, what it does, and how long it is held. One
+    /// that comes and goes must leave the rest of the group behind when it goes.
+    bindings: Vec<(u32, Handler, Held)>,
     run: crate::hotkeys::PressRun,
 }
 
 impl KeyGroup {
-    /// Takes the cancel key's bindings off; answers whether anything is left.
-    fn drop_cancel(&mut self) -> bool {
-        self.bindings.retain(|(_, _, cancel)| !cancel);
+    /// Takes these bindings off; answers whether anything is left.
+    fn let_go(&mut self, held: Held) -> bool {
+        self.bindings.retain(|(_, _, h)| *h != held);
         self.run.reset();
         !self.bindings.is_empty()
     }
@@ -633,10 +688,10 @@ fn key_groups() -> &'static Mutex<std::collections::HashMap<String, Arc<Mutex<Ke
 /// without throwing. Settings reports a clash separately, through
 /// `hotkey_registered`.
 fn register(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>) -> bool {
-    register_as(app, accel, down, up, false)
+    register_as(app, accel, down, up, Held::Always)
 }
 
-fn register_as(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>, cancel: bool) -> bool {
+fn register_as(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>, held: Held) -> bool {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     if accel.is_empty() {
         return false;
@@ -651,11 +706,11 @@ fn register_as(app: &AppHandle, accel: &str, down: Handler, up: Option<Handler>,
     let presses = crate::hotkeys::presses_of(accel);
     let mut groups = key_groups().lock().unwrap();
     if let Some(group) = groups.get(&parsed) {
-        group.lock().unwrap().bindings.push((presses, down, cancel));
+        group.lock().unwrap().bindings.push((presses, down, held));
         return true;
     }
     let group = Arc::new(Mutex::new(KeyGroup {
-        bindings: vec![(presses, down, cancel)],
+        bindings: vec![(presses, down, held)],
         run: crate::hotkeys::PressRun::default(),
     }));
     let fired = group.clone();
@@ -747,35 +802,94 @@ fn arm_cancel(app: &AppHandle) {
         return;
     }
     let s = crate::config::settings();
+    let fire: Handler = {
+        let a = app.clone();
+        std::sync::Arc::new(move || cancel(&a, "hotkey"))
+    };
+    let armed = arm(app, &s, "hotkeyCancel", fire, Held::Dictation);
+    state().lock().unwrap().cancel_armed = armed;
+}
+
+/// Hold an action's keys for a while, and answer which were taken.
+fn arm(app: &AppHandle, s: &serde_json::Value, key: &str, fire: Handler, held: Held) -> Vec<String> {
     let taken: Vec<String> = HELD_HOTKEYS
         .iter()
-        .filter(|k| **k != "hotkeyAgent" || crate::agent::enabled_in(&s))
+        .filter(|k| **k != "hotkeyAgent" || crate::agent::enabled_in(s))
         .flat_map(|k| crate::hotkeys::accelerators(s.get(*k)))
         .collect();
     let mut armed = Vec::new();
-    for accel in crate::hotkeys::accelerators(s.get("hotkeyCancel")) {
+    for accel in crate::hotkeys::accelerators(s.get(key)) {
         // Never steal a binding that is already doing another job here. The
         // same keys pressed another number of times are fine: the cancel key
         // joins their registration, and leaves it alone when it goes — Ctrl+K
         // can start and stop while 2× Ctrl+K throws the dictation away.
         if taken.iter().any(|t| crate::hotkeys::same_binding(t, &accel)) {
             crate::logline(&format!(
-                "[cancel] \"{accel}\" is already bound to something else — not arming"
+                "[hotkeys] \"{accel}\" ({key}) is already bound to something else — not arming"
             ));
             continue;
         }
-        let a = app.clone();
-        let fire: Handler = std::sync::Arc::new(move || cancel(&a, "hotkey"));
-        if register_as(app, &accel, fire, None, true) {
+        if register_as(app, &accel, fire.clone(), None, held) {
             armed.push(accel);
         }
     }
-    state().lock().unwrap().cancel_armed = armed;
+    armed
 }
 
 fn disarm_cancel(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let armed = std::mem::take(&mut state().lock().unwrap().cancel_armed);
+    disarm(app, armed, Held::Dictation);
+}
+
+/// AI control's keys to mute and to stop are held while it listens or works,
+/// and belong to every other program the rest of the time. Called at every
+/// change of what the pill shows.
+///
+/// On a thread of its own, and so are the two actions: a hotkey's handler runs
+/// while the plugin holds its list, and changing the list from there waits for
+/// itself.
+pub fn agent_keys(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // One at a time: the changes come from several threads.
+        static TURN: Mutex<()> = Mutex::new(());
+        let _turn = TURN.lock().unwrap();
+        loop {
+            let on = crate::agent::active();
+            let (held, off, gen) = {
+                let s = state().lock().unwrap();
+                (!s.agent_armed.is_empty(), s.hotkeys_suspended, s.registered_gen)
+            };
+            if on == held || off {
+                return;
+            }
+            if !on {
+                let armed = std::mem::take(&mut state().lock().unwrap().agent_armed);
+                disarm(&app, armed, Held::Agent);
+                return;
+            }
+            let s = crate::config::settings();
+            let on_press = |act: fn(&AppHandle)| -> Handler {
+                let a = app.clone();
+                std::sync::Arc::new(move || {
+                    let a = a.clone();
+                    std::thread::spawn(move || act(&a));
+                })
+            };
+            let mut armed = arm(&app, &s, "hotkeyAgentMute", on_press(crate::agent::mute), Held::Agent);
+            armed.extend(arm(&app, &s, "hotkeyAgentStop", on_press(crate::agent::stop), Held::Agent));
+            let mut s = state().lock().unwrap();
+            if s.registered_gen == gen {
+                s.agent_armed = armed;
+                return;
+            }
+            // Every hotkey was let go in the meantime, these too: once more.
+        }
+    });
+}
+
+fn disarm(app: &AppHandle, armed: Vec<String>, held: Held) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
     for accel in armed {
         if crate::hotkeys::is_mouse_accelerator(&accel) {
             crate::hotkeys::unregister_mouse(&accel);
@@ -783,7 +897,7 @@ fn disarm_cancel(app: &AppHandle) {
             // Only the OS registration goes when nothing else hangs off it.
             let gone = {
                 let mut groups = key_groups().lock().unwrap();
-                let left = groups.get(&a).is_some_and(|g| g.lock().unwrap().drop_cancel());
+                let left = groups.get(&a).is_some_and(|g| g.lock().unwrap().let_go(held));
                 if !left {
                     groups.remove(&a);
                 }
@@ -811,12 +925,15 @@ pub fn broadcast_settings(app: &AppHandle) {
 }
 
 pub fn broadcast_mic_level(app: &AppHandle, level: f64) {
-    // The bubble alone draws a level meter, and it is native now: no window
-    // event, no serialisation, fifteen times a second for a whole dictation.
     if for_agent() {
         crate::agent::level(app, level);
-    } else {
-        crate::bubble::mic_level(level);
+        return;
+    }
+    crate::bubble::mic_level(level);
+    // The card on Home draws the same line, from the same readings. It gets
+    // them only while its window exists.
+    if let Some(e) = events(app) {
+        e.emit_to(crate::panels::SETTINGS, "voice:micLevel", serde_json::json!(level));
     }
 }
 
@@ -851,15 +968,15 @@ mod tests {
         let noop: Handler = std::sync::Arc::new(|| {});
         // Ctrl+K toggles; while dictating, 2× Ctrl+K cancels.
         let mut g = KeyGroup {
-            bindings: vec![(1, noop.clone(), false), (2, noop.clone(), true)],
+            bindings: vec![(1, noop.clone(), Held::Always), (2, noop.clone(), Held::Dictation)],
             run: crate::hotkeys::PressRun::default(),
         };
-        assert!(g.drop_cancel(), "the toggle is still there");
+        assert!(g.let_go(Held::Dictation), "the toggle is still there");
         assert_eq!(g.bindings.len(), 1);
         assert_eq!(g.bindings[0].0, 1);
         // The cancel key alone: nothing left, the registration goes.
-        let mut g = KeyGroup { bindings: vec![(1, noop, true)], run: crate::hotkeys::PressRun::default() };
-        assert!(!g.drop_cancel());
+        let mut g = KeyGroup { bindings: vec![(1, noop, Held::Dictation)], run: crate::hotkeys::PressRun::default() };
+        assert!(!g.let_go(Held::Dictation));
     }
 
     #[test]

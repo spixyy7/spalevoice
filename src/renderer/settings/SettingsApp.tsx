@@ -407,7 +407,8 @@ const HotkeyField: React.FC<{
 // opens one more field under the rest. The × column is kept even where there
 // is nothing to remove, so the fields of every row stand in one line.
 
-type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel' | 'hotkeyAgent';
+type HotkeyKey = 'hotkeyToggleRecord' | 'hotkeyToggleCloud' | 'hotkeyPauseResume' | 'hotkeyCancel'
+  | 'hotkeyAgent' | 'hotkeyAgentMute' | 'hotkeyAgentStop';
 
 const HOTKEY_LABEL: Record<HotkeyKey, string> = {
   hotkeyToggleRecord: 'settings.hotkey.record.label',
@@ -415,6 +416,8 @@ const HOTKEY_LABEL: Record<HotkeyKey, string> = {
   hotkeyPauseResume: 'settings.hotkey.pause.label',
   hotkeyCancel: 'settings.hotkey.cancel.label',
   hotkeyAgent: 'agent.on.label',
+  hotkeyAgentMute: 'agent.mutekey.label',
+  hotkeyAgentStop: 'agent.stopkey.label',
 };
 
 /** What a profile is called on its tab. */
@@ -906,11 +909,11 @@ export const SettingsApp: React.FC = () => {
   /** The shortcuts of one action, saved together. The three that are held all
    *  the time go through the host, which registers every one of them and puts
    *  the old list back if the OS refuses one; the cancel key is only held
-   *  while dictating, and AI control's only while that is on, so those are
-   *  saved as they are. Answers why it was refused. */
+   *  while dictating, and AI control's only while that is on or at work, so
+   *  those are saved as they are. Answers why it was refused. */
   const setHotkeys = useCallback(async (key: HotkeyKey, next: string[]): Promise<string | null> => {
-    if (key === 'hotkeyCancel') {
-      await patch({ hotkeyCancel: next });
+    if (key === 'hotkeyCancel' || key === 'hotkeyAgentMute' || key === 'hotkeyAgentStop') {
+      await patch({ [key]: next });
       return null;
     }
     if (key === 'hotkeyAgent' && !settings?.agentEnabled) {
@@ -1442,7 +1445,7 @@ export const SettingsApp: React.FC = () => {
                           type="button"
                           aria-label={t(uiLang, 'settings.fillers.remove', { word: w })}
                           title={t(uiLang, 'settings.fillers.remove', { word: w })}
-                          onClick={() => void patch({ fillerWords: words.filter((x) => x !== w) })}
+                          onClick={(e) => { e.stopPropagation(); void patch({ fillerWords: words.filter((x) => x !== w) }); }}
                         ><X size={11} /></button>
                       </span>
                     ))}
@@ -1640,7 +1643,7 @@ export const SettingsApp: React.FC = () => {
             lang={uiLang}
             s={s}
             patch={patch}
-            shortcut={<HotkeyList lang={uiLang} values={s.hotkeyAgent} usedBy={usedBy('hotkeyAgent')} onChange={(next) => setHotkeys('hotkeyAgent', next)} />}
+            shortcut={(key) => <HotkeyList lang={uiLang} values={s[key]} usedBy={usedBy(key)} onChange={(next) => setHotkeys(key, next)} />}
           />
         )}
 

@@ -101,8 +101,8 @@ finds a setting by name.
 ### Shortcuts
 
 There are four actions: **Start / Stop recording**, **Show / Hide bubble**,
-**Pause / Resume** and **Cancel what I am saying**. AI control has its own, on its
-page, which works only while it is on. Each can have several
+**Pause / Resume** and **Cancel what I am saying**. AI control has its own three, on
+its page, which work only while it is on. Each can have several
 shortcuts, added with **Add shortcut**, and any of them works.
 
 - A shortcut is a key combination with Ctrl, Alt or Shift, or a spare mouse
@@ -128,6 +128,21 @@ goes to the one you name, and answers in a sentence. A pill at the top middle of
 the screen shows what is going on: listening, thinking, working, a question with **No** and **Allow** and the
 seconds left to answer (silence is a no), and the reply. Its square stops
 everything, and so does **Esc** pressed twice.
+
+With **Keep listening** on you press the shortcut once and just talk:
+
+- It notices when you speak and when you stop. After a pause of 1, 2 or 3 seconds
+  the AI does what you said, in the app that is in front then, and listens again.
+  What you say while it works waits its turn.
+- On its own, the word "stop" stops what is running (so do "stani", "prekini",
+  "停止" and a few more), "allow" and "no" answer a question, and "stop listening"
+  ends it. So do the shortcut pressed again, the ✕ on the pill and five quiet
+  minutes. A dictation takes the microphone over and ends it too.
+- The letter on the pill lights up while you are being heard.
+
+Whenever it listens, the microphone on the pill mutes it, and so does
+**Ctrl+Alt+M**. **Ctrl+Alt+X** stops what the AI is doing, or the listening when
+it does nothing. Both work only while it listens or works, and both can be changed.
 
 It needs [Freefall](https://github.com/walidboulanouar/freefall), a separate free
 program that does the seeing and pressing, in a version that has `freefall talk`.
@@ -230,7 +245,10 @@ ours. What it sends, it sends only to the places below.
 - **AI control**, when you switch it on and only after its own shortcut: your words
   are recognised the same way as dictation, and then go to the AI you picked
   there, together with what the app it works in shows: the names and contents of its
-  controls and, unless you switch pictures off, pictures of it. With *One app*
+  controls and, unless you switch pictures off, pictures of it. With *Keep
+  listening* the microphone stays open until you end it or mute it: the quiet stays
+  on this computer, and everything that sounds like speech is recognised and sent
+  like a request, also when you were talking to somebody else. With *One app*
   nothing else on the screen is included. With *Whole screen* the pictures hold
   everything on that screen, without the apps your lists keep out. When it asks for
   an app that is not found, or for the one it is in already, it gets the names of

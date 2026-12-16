@@ -17,6 +17,15 @@ interface DictationSession {
   anyInjected: boolean;
   /** Something said in this session failed to be transcribed or typed. */
   failed: boolean;
+  /** How long a pause ends a turn, in a session that stays open from one
+   *  request to the next (a conversation with the AI). 0 in every other. */
+  readonly turnMs: number;
+  /** Counts up whenever somebody starts or stops speaking, so that a pause
+   *  that was being waited for knows it was broken. */
+  turn: number;
+  /** From the first word until the pause that ends it. */
+  inTurn: boolean;
+  muted: boolean;
   close: Promise<void> | null;
   closeSettled: boolean;
 }
@@ -125,7 +134,7 @@ export const EngineApp: React.FC = () => {
       setCueVolume(s.soundVolume);
       setCuePack(s.cueSound);
       autoStopMsRef.current = (s.autoStopSeconds || 0) * 1000;
-      recorderRef.current?.setAutoStopMs(autoStopMsRef.current);
+      if (!sessionRef.current?.turnMs) recorderRef.current?.setAutoStopMs(autoStopMsRef.current);
       const nextSensitivity = s.micSensitivity || 'medium';
       const sensitivityChanged = nextSensitivity !== sensitivityRef.current;
       sensitivityRef.current = nextSensitivity;
@@ -151,12 +160,18 @@ export const EngineApp: React.FC = () => {
         if (recordingRef.current) restartRecorder();
       }
     });
-    const offToggle = window.spaleVoice?.onDictationToggle?.(() => { void toggle(); });
+    const offToggle = window.spaleVoice?.onDictationToggle?.((how) => { void toggle(how?.pause); });
     // Hold-to-talk relays: start()/stop() are idempotent (no-op if already in the
     // target state), so these drive the same recorder path without a toggle.
     const offStart = window.spaleVoice?.onDictationStart?.(() => { void start(); });
     const offStop = window.spaleVoice?.onDictationStop?.(() => { void stop(); });
     const offCancel = window.spaleVoice?.onDictationCancel?.(() => { void cancel(); });
+    const offMute = window.spaleVoice?.onDictationMute?.((on) => {
+      const session = sessionRef.current;
+      if (!session || !canContinue(session) || !session.recording) return;
+      session.muted = on;
+      session.recorder?.setMuted(on);
+    });
 
     return () => {
       active = false;
@@ -173,7 +188,7 @@ export const EngineApp: React.FC = () => {
       sessionRef.current = null;
       recorderRef.current = null;
       recordingRef.current = false;
-      offLang?.(); offCfg?.(); offMic?.(); offToggle?.(); offStart?.(); offStop?.(); offCancel?.(); offSettings?.();
+      offLang?.(); offCfg?.(); offMic?.(); offToggle?.(); offStart?.(); offStop?.(); offCancel?.(); offMute?.(); offSettings?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -198,10 +213,40 @@ export const EngineApp: React.FC = () => {
     return canContinue(session) && session.recording && session.recorder === rec;
   }
 
-  function newSession(recording: boolean): DictationSession {
+  function newSession(recording: boolean, turnMs = 0): DictationSession {
     return { id: ++nextSessionId.current, recording, ready: false, cancelled: false, closed: false,
       recorder: null, transcriptions: Promise.resolve(), outputs: Promise.resolve(),
-      anyInjected: false, failed: false, close: null, closeSettled: false };
+      anyInjected: false, failed: false, turnMs, turn: 0, inTurn: false, muted: false,
+      close: null, closeSettled: false };
+  }
+
+  /** Something said could not be transcribed or handed on. A conversation goes
+   *  on without it: the next sentence may work, and the microphone is open. */
+  function fault(session: DictationSession, error: string): void {
+    const live = session.turnMs > 0 && session.recording;
+    if (!live) session.failed = true;
+    pushState({ state: 'error', error, ...(live ? { live } : {}) });
+    if (live) setTimeout(() => { if (canContinue(session) && session.recording) pushState({ state: 'recording' }); }, 3000);
+  }
+
+  /** Somebody speaks or stops, in a conversation. Once the pause is long enough
+   *  and everything before it is recognised, what was said is a whole request. */
+  function onVoice(session: DictationSession, speaking: boolean, silentMs: number): void {
+    if (!session.turnMs) return;
+    const mine = ++session.turn;
+    if (speaking) {
+      if (!session.inTurn) { session.inTurn = true; void window.spaleVoice?.dictationSpeaking?.(); }
+      return;
+    }
+    const same = () => canContinue(session) && session.recording && session.turn === mine;
+    setTimeout(async () => {
+      if (!same()) return;
+      await session.transcriptions;
+      await session.outputs;
+      if (!same()) return;
+      session.inTurn = false;
+      void window.spaleVoice?.dictationTurn?.();
+    }, Math.max(0, session.turnMs - silentMs));
   }
 
   function enqueueSegment(session: DictationSession, samples: Float32Array): void {
@@ -216,14 +261,13 @@ export const EngineApp: React.FC = () => {
         const res = await window.spaleVoice.transcribe(wav, langRef.current);
         if (!canContinue(session)) return;
         if (res?.error) {
-          session.failed = true;
-          pushState({ state: 'error', error: res.error });
+          fault(session, res.error);
         } else if (res?.text) {
           enqueueInjection(session, res.text + ' ');
           if (session.recording) pushState({ state: 'recording' });
         }
       } catch (err) {
-        if (canContinue(session)) { session.failed = true; pushState({ state: 'error', error: (err as Error)?.message || 'transcription failed' }); }
+        if (canContinue(session)) fault(session, (err as Error)?.message || 'transcription failed');
       }
     });
   }
@@ -238,9 +282,9 @@ export const EngineApp: React.FC = () => {
         const r = await window.spaleVoice.outputSegment(text);
         if (!canContinue(session)) return;
         if (r?.ok) session.anyInjected = true;
-        else { session.failed = true; pushState({ state: 'error', error: r?.error || 'injection failed' }); }
+        else fault(session, r?.error || 'injection failed');
       } catch (err) {
-        if (canContinue(session)) { session.failed = true; pushState({ state: 'error', error: (err as Error)?.message || 'injection failed' }); }
+        if (canContinue(session)) fault(session, (err as Error)?.message || 'injection failed');
       }
     });
   }
@@ -251,7 +295,9 @@ export const EngineApp: React.FC = () => {
       deviceId: micIdRef.current || undefined,
       noiseSuppression: noiseRef.current,
       sensitivity: sensitivityRef.current,
-      autoStopMs: autoStopMsRef.current,
+      // A conversation is mostly silence; the host ends one that is forgotten.
+      autoStopMs: session.turnMs ? 0 : autoStopMsRef.current,
+      onVoiceState: (speaking, silentMs) => { if (ownsRecorder(session, rec)) onVoice(session, speaking, silentMs ?? 0); },
       onSegment: (samples) => { if (ownsRecorder(session, rec)) enqueueSegment(session, samples); },
       onAutoStop: () => {
         if (!ownsRecorder(session, rec)) return;
@@ -269,6 +315,7 @@ export const EngineApp: React.FC = () => {
         window.spaleVoice?.micLevelPush?.(lvl);
       },
     });
+    rec.setMuted(session.muted); // a replaced recorder stays as deaf as the one before
     return rec;
   }
 
@@ -317,7 +364,7 @@ export const EngineApp: React.FC = () => {
     if (successTimer.current) { clearTimeout(successTimer.current); successTimer.current = null; }
   }
 
-  async function start(): Promise<void> {
+  async function start(turnMs = 0): Promise<void> {
     if (recordingRef.current || startIntentRef.current) return;
     const intent = {};
     startIntentRef.current = intent;
@@ -333,7 +380,7 @@ export const EngineApp: React.FC = () => {
         }
       }
       if (startIntentRef.current !== intent) return;
-      const session = newSession(true);
+      const session = newSession(true, turnMs);
       sessionRef.current = session;
       recordingRef.current = true;
       if (missingKeyRef.current) {
@@ -451,9 +498,9 @@ export const EngineApp: React.FC = () => {
     await closeSession(session, false);
   }
 
-  async function toggle(): Promise<void> {
+  async function toggle(turnMs = 0): Promise<void> {
     if (recordingRef.current || startIntentRef.current) await stop();
-    else await start();
+    else await start(turnMs);
   }
 
 

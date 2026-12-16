@@ -524,6 +524,8 @@ button.sv-sec-aside:hover { color: var(--sv-ink); text-decoration: underline; te
   font-size: 12px;
 }
 .sv-tag-input::placeholder { color: var(--sv-ink-faint); }
+/* The field around the tags is what shows that it is being typed in. */
+.sv-tag-input:focus-visible { outline: none; }
 .sv-row.stacked { flex-direction: column; align-items: stretch; gap: 10px; }
 .sv-row-text { flex: 1 1 auto; min-width: 0; }
 .sv-row.stacked .sv-row-text { flex: none; }

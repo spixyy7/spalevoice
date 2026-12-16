@@ -122,6 +122,7 @@
     onDictationStart: 'dictation:start',
     onDictationStop: 'dictation:stop',
     onDictationCancel: 'dictation:cancel',
+    onDictationMute: 'dictation:mute',
     onEngineSetMic: 'engine:setMic',
     // bubble ⇄ main
     onMicLevel: 'voice:micLevel',

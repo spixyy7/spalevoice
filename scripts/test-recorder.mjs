@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import './test-support.mjs';
 
-const { resample } = await import('../src/renderer/engine/recorder.ts');
+const { resample, MicRecorder } = await import('../src/renderer/engine/recorder.ts');
 
 /** Signal-to-noise of a resampled pure tone, in dB: project the output onto the
  *  tone it should be and call everything left over noise. Filter edges are
@@ -79,6 +79,54 @@ test('content above the new Nyquist is rejected, not folded back', () => {
   for (let i = 64; i < y.length - 64; i++) sum += y[i] * y[i];
   const rms = Math.sqrt(sum / (y.length - 128));
   assert.ok(rms < 0.02, `10 kHz survived at rms ${rms.toFixed(4)}`);
+});
+
+/** A recorder without a microphone: the frames are handed to it. */
+function listener(opts = {}) {
+  const heard = { segments: 0, voice: [] };
+  const rec = new MicRecorder({
+    onSegment: () => { heard.segments++; },
+    onVoiceState: (on, silentMs) => heard.voice.push(on ? 'on' : `off ${Math.round(silentMs)}`),
+    ...opts,
+  });
+  rec.sampleRate = 16000;
+  rec.frameMs = 64;
+  rec.warmupLeftMs = 0;
+  rec.levels = new Float32Array(39);
+  const play = (level, ms) => {
+    for (let t = 0; t < ms; t += 64) {
+      rec.onFrame(Float32Array.from({ length: 1024 }, (_, i) => level * Math.sin((2 * Math.PI * 300 * i) / 16000)));
+    }
+  };
+  return { rec, heard, play };
+}
+
+test('the end of speech says how long it has been quiet', () => {
+  const { heard, play } = listener();
+  play(0.0002, 600);
+  play(0.2, 700);
+  play(0.0002, 1500);
+  assert.equal(heard.segments, 1);
+  assert.deepEqual(heard.voice, ['on', 'off 832']);
+});
+
+test('muted, nothing is heard, and what was said before is still handed on', () => {
+  const { rec, heard, play } = listener();
+  play(0.0002, 600);
+  play(0.2, 700);
+  rec.setMuted(true);
+  assert.equal(heard.segments, 1);
+  assert.deepEqual(heard.voice, ['on', 'off Infinity'], 'nothing more can come, so there is no pause to wait for');
+  play(0.2, 2000);
+  play(0, 4000);
+  assert.equal(heard.segments, 1);
+  rec.setMuted(false);
+  // The room is as it was, not the silence of a muted track: no noise opens it.
+  play(0.0002, 1000);
+  assert.equal(heard.voice.length, 2);
+  play(0.2, 700);
+  play(0.0002, 1500);
+  assert.equal(heard.segments, 2);
 });
 
 test('the same rate in is the same samples out', () => {

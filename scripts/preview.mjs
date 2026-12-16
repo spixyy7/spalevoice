@@ -59,7 +59,8 @@ const MOCK = `
     desktopNotification: false,
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
-    hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'],
+    hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'], hotkeyAgentMute: ['Control+Alt+M'], hotkeyAgentStop: ['Control+Alt+X'],
+    agentTalk: false, agentPause: 2,
     agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentProvider: '', agentCommand: '',
     agentEffort: '', agentSight: 'app', agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
@@ -75,6 +76,7 @@ const MOCK = `
   if (qs.get('sight')) settings.agentSight = qs.get('sight');
   if (qs.get('effort')) settings.agentEffort = qs.get('effort');
   if (qs.get('ai')) settings.agentAi = qs.get('ai');
+  if (qs.get('talk')) settings.agentTalk = true;
   if (qs.get('hotkeys') === 'several') {
     settings.hotkeyToggleRecord = ['Control+Alt+K', 'Mouse4'];
     settings.hotkeyCancel = ['Escape', 'Mouse5'];
@@ -172,22 +174,39 @@ const MOCK = `
     return localModels;
   };
   const modelsChanged = () => { const copy = modelList().map((m) => Object.assign({}, m)); modelCbs.forEach((cb) => cb(copy)); };
+  const plate = (phase) => {
+    const talk = !!qs.get('talk');
+    const over = phase === 'listening' ? qs.get('after') || '' : phase;
+    const said = 'put the total of column B under the table and send it to Ana';
+    return {
+      phase, app: 'Excel', talk, mic: phase === 'listening' || (talk && phase !== 'starting'), muted: !!qs.get('muted'),
+      speaking: !!qs.get('speaking'), after: phase === 'listening' ? over : '', ends: over ? 1 : 0,
+      heard: phase === 'note' ? '' : phase === 'listening' ? (qs.get('speaking') ? 'and send it to' : '') : said,
+      next: qs.get('next') || '',
+      text: over === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
+      why: over === 'note' ? 'blocked' : over === 'failed' ? (qs.get('why') || 'time') : '',
+      question: phase === 'question' ? { id: 'q1', what: 'press button "Send"', seconds: 60 } : null,
+    };
+  };
   window.spaleVoice = new Proxy({
     // main.tsx asks the bridge which surface to mount — NOT the query string.
     // Returning anything else (a promise, undefined) mounts nothing at all.
     role: () => new URLSearchParams(location.search).get('role') || 'engine',
     // AI control. ?check=<code> answers the check with that code; ?plate=listening|
     // thinking|working|question|done|failed|note|stopped paints the pill (role "agent").
+    // &talk=1 makes it a conversation (&speaking=1, &muted=1, &after=done), and
+    // &from=starting begins in another state and goes to that one after 300 ms.
     agentCheck: async () => { const why = qs.get('check'); return why ? { ok: false, why } : { ok: true }; },
     agentApps: async () => ['Excel', 'explorer', 'firefox', 'Spotify'],
-    agentState: async () => {
-      const phase = qs.get('plate') || 'thinking';
-      return {
-        phase, app: 'Excel', heard: phase === 'note' ? '' : 'put the total of column B under the table and send it to Ana',
-        text: phase === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
-        why: phase === 'note' ? 'blocked' : phase === 'failed' ? (qs.get('why') || 'time') : '',
-        question: phase === 'question' ? { id: 'q1', what: 'press button "Send"', seconds: 60 } : null,
-      };
+    agentState: async () => plate(qs.get('from') || qs.get('plate') || 'thinking'),
+    onAgentState: (cb) => {
+      if (qs.get('from')) setTimeout(() => cb(plate(qs.get('plate'))), 300);
+      return noop;
+    },
+    onAgentLevel: (cb) => {
+      let n = 0;
+      const id = setInterval(() => { n++; cb(0.5 + 0.4 * Math.sin(n / 2.3)); }, 50);
+      return () => clearInterval(id);
     },
     // ?loading=1 holds the read open so the loading plate can be photographed.
     getSettings: async () => {
@@ -227,7 +246,7 @@ const MOCK = `
     setHotkey: async (list, key = 'hotkeyToggleRecord') => { settings[key] = list; return { ok: true }; },
     // The host's profile rules, enough of them to drive the tabs.
     hotkeyProfile: async (op, id = '', name = '') => {
-      const keys = ['hotkeyToggleRecord', 'hotkeyToggleCloud', 'hotkeyPauseResume', 'hotkeyCancel', 'hotkeyAgent'];
+      const keys = ['hotkeyToggleRecord', 'hotkeyToggleCloud', 'hotkeyPauseResume', 'hotkeyCancel', 'hotkeyAgent', 'hotkeyAgentMute', 'hotkeyAgentStop'];
       const live = () => Object.fromEntries(keys.map((k) => [k, [...settings[k]]]));
       const load = (p) => keys.forEach((k) => { settings[k] = [...(p.hotkeys?.[k] ?? (k === 'hotkeyCancel' ? ['Escape'] : []))]; });
       const list = settings.hotkeyProfiles;
@@ -288,7 +307,7 @@ const MOCK = `
       platform: 'Windows_NT 10.0.26200', arch: 'x64',
       cpuName: 'AMD Ryzen 7 5800X', cpuCores: 16,
       totalRamGb: 32, freeRamGb: 18.4, freeDiskGb: 411.2,
-      modelsDir: 'C:\Users\spaso\AppData\Roaming\SpaleVoice\models',
+      modelsDir: 'C:\\\\Users\\\\Ana\\\\AppData\\\\Roaming\\\\SpaleVoice\\\\models',
     }),
     modelsList: async () => modelList().map((m) => Object.assign({}, m)),
     onModelsChanged: (cb) => { modelCbs.push(cb); return noop; },
@@ -399,7 +418,7 @@ if (args.includes('--serve')) {
     const p = spawn(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars',
       `--user-data-dir=${profile}`, `--window-size=${w},${h}`,
-      '--force-device-scale-factor=2', '--virtual-time-budget=6000',
+      `--force-device-scale-factor=${flag('scale', '2')}`, `--virtual-time-budget=${flag('after', '6000')}`,
       `--screenshot=${shot}`, url,
     ], { stdio: 'ignore' });
     p.on('close', done);
