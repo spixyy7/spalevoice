@@ -73,6 +73,33 @@ fn may_go(s: &Value) -> bool {
     s.get("agentSwitch").and_then(Value::as_bool) == Some(true)
 }
 
+/// May it use the whole screen, with the person's own mouse and keyboard? Only
+/// together with what that takes: to see the screen, and to go to other apps.
+fn anywhere(s: &Value) -> bool {
+    text(s, "agentHands") == "screen"
+        && text(s, "agentSight") == "screen"
+        && s.get("agentPictures").and_then(Value::as_bool) != Some(false)
+        && may_go(s)
+}
+
+/// Our own shortcuts. Keys the AI presses reach them like the person's do, and
+/// a Ctrl+T meant for a browser would end the conversation it works in. The
+/// cancel key, Escape as a rule, is not among them: it is ours only while a
+/// dictation is recorded, and the AI needs it to close menus.
+fn own_shortcuts(s: &Value) -> Vec<String> {
+    use crate::hotkeys::{accelerators, base_of, is_mouse_accelerator};
+    let mut all: Vec<String> = crate::relay::HELD_HOTKEYS
+        .iter()
+        .chain(&["hotkeyAgentMute", "hotkeyAgentStop"])
+        .flat_map(|k| accelerators(s.get(*k)))
+        .filter(|a| !is_mouse_accelerator(a))
+        .map(|a| base_of(&a))
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
 /// The name of this program. Its own windows, with the limits in them, are
 /// nothing the AI is ever sent to.
 fn own() -> String {
@@ -181,6 +208,11 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
         // The whole screen, without the programs that are kept from it.
         "whole": text(s, "agentSight") == "screen",
         "never": names("agentBlockedApps"),
+        // Not one app in the background, but the screen as the person uses it.
+        // This window and its pill stay theirs: the limits and the answers.
+        "free": anywhere(s),
+        "hands_off": [own()],
+        "reserved": own_shortcuts(s),
         // Windows' own frame around what is being looked at.
         "frame": s.get("agentFrame").and_then(Value::as_bool) == Some(true),
         "only": if text(s, "agentAppsMode") == "listed" { names("agentApps") } else { Value::Null },
@@ -736,7 +768,8 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
 
 /// The AI asks to go to an app. It may when the lists allow it and the person
 /// named the app themselves; when they did not, they are asked, because then
-/// it is the AI's idea, or that of something it read on the screen.
+/// it is the AI's idea, or that of something it read on the screen. Not when
+/// they gave it the whole screen: it can click its way there as it is.
 fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
     let s = crate::config::settings();
     let mut reply = json!({ "do": "app", "id": id, "ok": false });
@@ -804,7 +837,7 @@ fn enter(
 ) -> Result<(String, bool), &'static str> {
     enterable(s, found)?;
     let here = found.hwnd.is_some() && found.exe.as_deref().is_some_and(|e| same_app(e, from));
-    if !here && !crate::agent_apps::named(heard, &found.names) {
+    if !here && !anywhere(s) && !crate::agent_apps::named(heard, &found.names) {
         ask(app, gen, GOING, format!("go to \"{}\"", found.names[0]))?;
     }
     let here = match found.hwnd {
@@ -1883,6 +1916,22 @@ mod tests {
         assert_eq!(setup_of(&json!({ "agentFrame": true }), "Excel")["frame"], json!(true));
         assert_eq!(setup["effort"], json!("high"));
         assert_eq!(setup["never"], json!(["KeePass"]));
+        assert_eq!(setup["free"], json!(false), "seeing the screen is not using it");
+        let mut hands = s.clone();
+        hands["agentHands"] = json!("screen");
+        hands["hotkeyAgent"] = json!(["ctrl+T", "Mouse4"]);
+        hands["hotkeyToggleRecord"] = json!(["2x+Control+K"]);
+        hands["hotkeyCancel"] = json!(["Escape"]);
+        let setup = setup_of(&hands, "Excel");
+        assert_eq!(setup["free"], json!(true));
+        assert_eq!(setup["hands_off"], json!([own()]));
+        assert_eq!(setup["reserved"], json!(["Control+K", "Control+T"]));
+        for (key, value) in [("agentSight", json!("app")), ("agentPictures", json!(false)), ("agentSwitch", json!(false))] {
+            let mut less = hands.clone();
+            less[key] = value;
+            assert_eq!(setup_of(&less, "Excel")["free"], json!(false), "{key}");
+        }
+        let setup = setup_of(&s, "Excel");
         assert_eq!(setup["only"], Value::Null);
         // Nowhere yet is a place to start from only when it may go somewhere.
         assert_eq!(fits(&s, ""), Ok(()));

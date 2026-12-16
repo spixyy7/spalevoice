@@ -461,6 +461,8 @@ export interface UserSettings {
   agentCommand: string;
   /** Only the app it is in, or everything on the screen around it. */
   agentSight: 'app' | 'screen';
+  /** With the whole screen: in one app, in the background, or anywhere, with the real mouse and keyboard. */
+  agentHands: 'app' | 'screen';
   /** Windows' orange frame around what the AI is looking at. */
   agentFrame: boolean;
   /** May it go to another app, or open one? */

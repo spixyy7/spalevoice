@@ -175,7 +175,18 @@ only with a build that has it. **Check** on the page says what is missing.
   the idea can come from something on the screen.
 - **How much of the screen**: *One app* shows it only the app it is in. *Whole
   screen* shows it everything on the screen that app is on, other windows and
-  notifications included. Either way it presses and types in one app at a time.
+  notifications included.
+- **Where it acts**, with the whole screen: *One app at a time* presses and types in
+  the app it is in, in the background, and your mouse stays yours. *Anywhere* uses
+  your mouse and keyboard on the whole screen as you do, the taskbar and Windows'
+  own settings included, and goes to other apps without asking. The limits below
+  still hold. It does not click in or type into the apps on the never list or
+  SpaleVoice itself, and does not press SpaleVoice's shortcuts. A click on a
+  window behind brings that window to the front first, so that what a button says
+  can be checked before it is pressed. It types nothing into a password field. If
+  you use the mouse or keyboard while it acts, that step is dropped.
+- **Sound volume**: "turn it up", "set the volume to 40", "mute". It belongs to
+  Windows, not to an app, so the AI can change it wherever it acts.
 - **Which apps**: any app, or only the ones you list. The **never** list wins over
   everything and starts with password managers and terminals. What these lists
   keep out is black in the picture of the whole screen too.
@@ -185,7 +196,7 @@ only with a build that has it. **Check** on the page says what is missing.
   you want to see it; Windows 10 always draws it.
 - **Go to other apps**: "open the calculator", "go to Chrome". It brings the app to
   the front or opens it from the Start menu. When it wants to go to one you did not
-  name, the pill asks you first.
+  name, the pill asks you first, unless it acts anywhere.
 - **What it may do**: press, type, use keys and scroll, each on its own switch.
 - **Risky steps**: sending, deleting and paying are each *Ask me* or *Never*.
   Paying starts as *Never*. Passwords and signing in are always left to you.
@@ -270,7 +281,9 @@ ours. What it sends, it sends only to the places below.
   on this computer, and everything that sounds like speech is recognised and sent
   like a request, also when you were talking to somebody else. With *One app*
   nothing else on the screen is included. With *Whole screen* the pictures hold
-  everything on that screen, without the apps your lists keep out. When it asks for
+  everything on that screen, without the apps your lists keep out. With *Anywhere*
+  the app it works in is whichever one is in front, the Start menu and Windows'
+  settings included. How loud the sound is set goes along too. When it asks for
   an app that is not found, or for the one it is in already, it gets the names of
   the open apps it may use. The request and the reply are not put in History, and
   the log has only their length and the names of the apps it was in. **Check** asks

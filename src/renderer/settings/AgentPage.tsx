@@ -101,6 +101,8 @@ export const AgentPage: React.FC<{
    *  every other shortcut is. */
   shortcut: (key: 'hotkeyAgent' | 'hotkeyAgentMute' | 'hotkeyAgentStop') => React.ReactNode;
 }> = ({ lang, s, patch, shortcut }) => {
+  // The person's own mouse and keyboard on the whole screen, as the host reads it.
+  const anywhere = s.agentHands === 'screen' && s.agentSight === 'screen' && s.agentPictures && s.agentSwitch;
   const askOrNever = [
     { value: 'ask' as const, label: t(lang, 'agent.ask') },
     { value: 'never' as const, label: t(lang, 'agent.never') },
@@ -153,6 +155,19 @@ export const AgentPage: React.FC<{
             onChange={(v) => void patch(v === 'screen' ? { agentSight: v, agentPictures: true } : { agentSight: v })}
           />
         </Row>
+        {s.agentSight === 'screen' && (
+          <Row label={t(lang, 'agent.hands.label')} desc={t(lang, `agent.hands.desc.${anywhere ? 'screen' : 'app'}`)} stacked keywords="anywhere mouse keyboard taskbar whole control">
+            <Segmented
+              value={anywhere ? 'screen' : 'app'}
+              options={[
+                { value: 'app', label: t(lang, 'agent.hands.app') },
+                { value: 'screen', label: t(lang, 'agent.hands.screen') },
+              ]}
+              // Anywhere means other apps too.
+              onChange={(v) => void patch(v === 'screen' ? { agentHands: v, agentSwitch: true } : { agentHands: v })}
+            />
+          </Row>
+        )}
         <Row label={t(lang, 'agent.apps.label')} desc={t(lang, 'agent.apps.desc')} stacked>
           <Segmented
             value={s.agentAppsMode}
@@ -179,7 +194,7 @@ export const AgentPage: React.FC<{
       </Section>
 
       <Section label={t(lang, 'agent.does')} keywords={t(lang, 'agent.keywords')}>
-        <SwitchRow label={t(lang, 'agent.switch.label')} desc={t(lang, 'agent.switch.desc')} checked={s.agentSwitch} onChange={(v) => void patch({ agentSwitch: v })} />
+        <SwitchRow label={t(lang, 'agent.switch.label')} desc={t(lang, anywhere ? 'agent.switch.desc.anywhere' : 'agent.switch.desc')} checked={s.agentSwitch} onChange={(v) => void patch({ agentSwitch: v })} />
         <SwitchRow label={t(lang, 'agent.press.label')} desc={t(lang, 'agent.press.desc')} checked={s.agentPress} onChange={(v) => void patch({ agentPress: v })} />
         <SwitchRow label={t(lang, 'agent.type.label')} desc={t(lang, 'agent.type.desc')} checked={s.agentType} onChange={(v) => void patch({ agentType: v })} />
         <SwitchRow label={t(lang, 'agent.keys.label')} desc={t(lang, 'agent.keys.desc')} checked={s.agentKeys} onChange={(v) => void patch({ agentKeys: v })} />

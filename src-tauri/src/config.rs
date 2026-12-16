@@ -165,6 +165,9 @@ pub fn default_settings() -> Value {
         "agentPause": 2,
         "agentCommand": "",
         "agentSight": "app",
+        // With the whole screen: where it acts. "screen" is the person's own
+        // mouse and keyboard, so nobody gets it without choosing it.
+        "agentHands": "app",
         "agentFrame": false,
         "agentSwitch": true,
         "agentAppsMode": "any",
@@ -975,6 +978,7 @@ fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
         ("agentAccess", &["plan", "key"], "plan"),
         ("agentChatgptAccess", &["plan", "key"], "plan"),
         ("agentSight", &["app", "screen"], "app"),
+        ("agentHands", &["app", "screen"], "app"),
         ("agentAppsMode", &["any", "listed"], "listed"),
         ("agentSend", &["ask", "never"], "never"),
         ("agentDelete", &["ask", "never"], "never"),
@@ -2522,7 +2526,7 @@ mod profile_tests {
     fn a_damaged_ai_control_setting_falls_to_the_careful_side() {
         let s = migrate(&json!({
             "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
-            "agentSight": "everything", "agentSwitch": "on", "agentEffort": "most",
+            "agentSight": "everything", "agentHands": "everywhere", "agentSwitch": "on", "agentEffort": "most",
             "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600, "agentTalk": "yes", "agentPause": 0, "agentFrame": "yes",
             "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
         }));
@@ -2531,6 +2535,7 @@ mod profile_tests {
         assert_eq!(s["agentSend"], json!("never"));
         assert_eq!(s["agentDelete"], json!("never"));
         assert_eq!(s["agentSight"], json!("app"));
+        assert_eq!(s["agentHands"], json!("app"));
         assert_eq!(s["agentSwitch"], json!(false));
         assert_eq!(s["agentEffort"], json!(""));
         assert_eq!(s["agentChatgptEffort"], json!(""));
