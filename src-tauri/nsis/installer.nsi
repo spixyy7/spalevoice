@@ -789,7 +789,27 @@ Section Install
   !endif
 
   ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
+  ;
+  ; SPALEVOICE: until it is really there. The process is gone by now, and its
+  ; file can still be held for a moment by Windows or an antivirus. A plain
+  ; File then asks what to do, and a silent run answers "ignore" by itself: the
+  ; setup reported success and left the old program in place. So it is tried
+  ; for ten seconds, and a setup that could not write the program says so.
+  SetOverwrite try
+  StrCpy $R5 0
+  sv_copy:
+    ClearErrors
+    File "${MAINBINARYSRCPATH}"
+    ${If} ${Errors}
+      IntOp $R5 $R5 + 1
+      ${If} $R5 < 20
+        Sleep 500
+        Goto sv_copy
+      ${EndIf}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "SpaleVoice.exe could not be replaced: another program is holding it. Nothing has been changed. Restart the computer and run this setup again." /SD IDOK
+      Abort "SpaleVoice.exe could not be replaced."
+    ${EndIf}
+  SetOverwrite on
 
   ; Copy resources
   {{#each resources_dirs}}
