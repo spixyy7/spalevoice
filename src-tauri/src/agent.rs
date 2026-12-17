@@ -861,8 +861,11 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
     crate::logline(&format!(
         "[agent] session {gen}: {}{}",
         e.get("event").and_then(Value::as_str).unwrap_or("?"),
-        // A code such as "app" or "time". Longer ones are a program's own words.
-        e.get("why").and_then(Value::as_str).filter(|w| w.len() <= 16).map(|w| format!(" ({w})")).unwrap_or_default(),
+        // A code such as "time" or "reserved_keys", without what is said after
+        // it. Anything else is a program's own words.
+        e.get("why").and_then(Value::as_str).and_then(|w| w.split(':').next())
+            .filter(|w| w.len() <= 24 && w.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)))
+            .map(|w| format!(" ({w})")).unwrap_or_default(),
     ));
     if esc {
         // Twice Esc ends everything, so the conversation too.
