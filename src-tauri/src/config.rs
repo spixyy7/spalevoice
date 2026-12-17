@@ -151,7 +151,7 @@ pub fn default_settings() -> Value {
         // theirs in the list.
         "agentModel": "sonnet",
         "agentEffort": "",
-        "agentAccess": "plan",
+        "agentAccess": "cli",
         "agentChatgptAccess": "plan",
         "agentChatgptModel": "",
         "agentChatgptEffort": "",
@@ -998,7 +998,10 @@ fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
         ("agentEffort", &AI_EFFORTS, ""),
         ("agentChatgptEffort", &AI_EFFORTS, ""),
         ("agentOpenaiEffort", &AI_EFFORTS, ""),
-        ("agentAccess", &["cli", "plan", "key"], "plan"),
+        // Anthropic does not let other apps offer a sign-in with a Claude plan, so
+        // there is none: Claude Code as its user set it up, or a key. A "plan"
+        // chosen in 1.20 was that same Claude Code.
+        ("agentAccess", &["cli", "key"], "cli"),
         ("agentChatgptAccess", &["cli", "plan", "key"], "plan"),
         ("agentSight", &["app", "screen"], "app"),
         ("agentHands", &["app", "screen"], "app"),
@@ -2632,7 +2635,7 @@ mod profile_tests {
                 { "id": "ab12", "maker": "gemini" }, { "id": "../x", "maker": "gemini" }, { "id": "cd", "maker": "evil" }, 7,
             ],
         }));
-        assert_eq!(s["agentAccess"], json!("plan"));
+        assert_eq!(s["agentAccess"], json!("cli"));
         assert_eq!(s["agentMemory"], json!(false));
         assert_eq!(s["agentNotes"], json!(["a", "b"]));
         assert_eq!(s["agentAis"], json!([{ "id": "ab12", "name": "Home", "maker": "ollama", "model": "qwen", "effort": "", "address": "" }]));

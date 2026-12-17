@@ -178,12 +178,14 @@ or an API key. **Check** on the page says what is missing.
 - **Which AI**: Claude, ChatGPT, or one of **My AIs**. Each keeps its own model,
   thinking effort and key, and finds them as you left them when you come back to it,
   also after SpaleVoice was closed or a new version was installed.
-  - **Claude** and **ChatGPT** run on the *CLI*, on *your plan* or on an *API key*.
-    The CLI is Claude Code or Codex as it is set up and signed in on this computer.
-    On your plan it is the same program, and **Sign in** appears: it starts that
-    program's own sign-in, on the AI's page in your browser, and SpaleVoice sees
-    nothing of it. ChatGPT's list of models is the one your plan has. With a key you
-    pay by use; ChatGPT then does not need Codex, and Claude still needs Claude Code.
+  - **Claude** runs on the *CLI* or on an *API key*, **ChatGPT** on either of them or on
+    *your plan*. The CLI is Claude Code or Codex as it is set up and signed in on this
+    computer. *Your plan* is the same Codex with a **Sign in** button: it starts Codex's
+    own sign-in, on OpenAI's page in your browser, and SpaleVoice sees nothing of it.
+    Claude has no such button, because Anthropic does not let other apps offer a sign-in
+    with a Claude plan; sign in to Claude Code itself, in a terminal. ChatGPT's list of
+    models is the one your plan has. With a key you pay by use; ChatGPT then does not
+    need Codex, and Claude still needs Claude Code.
   - **My AIs** is a list you fill yourself: as many as you like, each with a name, the
     maker (Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, Vercel AI Gateway, Ollama,
     LM Studio, or your own server in OpenAI's format), a model and a key. The pencil

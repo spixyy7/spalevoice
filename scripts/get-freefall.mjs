@@ -15,8 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VERSION = '0.2.0-windows.1';
-const SHA256 = '2a618ca3880eeed346ef253c1a524d576532bc35e04bcb9765ceb6e1e293f8db';
+const VERSION = '0.2.0-windows.2';
+const SHA256 = '17f7d797077efc2afa2aaf8e9bf7fe9851d0d586084adbe27014113a80c4e4f9';
 const URL_ = `https://github.com/spixyy7/freefall-windows/releases/download/v${VERSION}/freefall-${VERSION}-x64.zip`;
 
 const TARGET = fileURLToPath(new URL('../src-tauri/freefall', import.meta.url));

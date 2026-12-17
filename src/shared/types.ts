@@ -446,7 +446,7 @@ export interface UserSettings {
   // one signs in with here, `key` an API key, which the host keeps.
   agentModel: 'haiku' | 'sonnet' | 'opus';
   agentEffort: AgentEffort;
-  agentAccess: 'cli' | 'plan' | 'key';
+  agentAccess: 'cli' | 'key';
   agentChatgptAccess: 'cli' | 'plan' | 'key';
   /** ChatGPT's model on the plan; '' leaves it to the plan. */
   agentChatgptModel: string;

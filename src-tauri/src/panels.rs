@@ -275,6 +275,9 @@ static AGENT_WINDOW: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// A point on the screen the pill should open on.
 static AGENT_AT: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
 
+/// What of the pill's window is there, as the page said it last.
+static AGENT_SHAPE: std::sync::Mutex<Vec<[f64; 4]>> = std::sync::Mutex::new(Vec::new());
+
 pub fn place_agent(at: Option<(f64, f64)>) {
     *AGENT_AT.lock().unwrap() = at;
 }
@@ -304,6 +307,7 @@ pub fn open_agent(app: &AppHandle) -> tauri::Result<()> {
         if let Some((pos, size)) = spot.filter(|(p, _)| w.outer_position().is_ok_and(|now| now != *p)) {
             let _ = w.set_position(pos);
             let _ = w.set_size(size);
+            cut(&w, &AGENT_SHAPE.lock().unwrap());
         }
         return Ok(());
     }
@@ -346,6 +350,7 @@ pub fn open_agent(app: &AppHandle) -> tauri::Result<()> {
 /// alone would still swallow clicks meant for the browser tabs behind it.
 pub fn cut_agent(app: &AppHandle, rects: &[[f64; 4]]) {
     if let Some(w) = app.get_webview_window(AGENT) {
+        *AGENT_SHAPE.lock().unwrap() = rects.to_vec();
         cut(&w, rects);
     }
 }
@@ -377,22 +382,30 @@ fn cut(_: &WebviewWindow, _: &[[f64; 4]]) {}
 
 /// A window without decorations still has the style of one with a title bar,
 /// and when a window is cut to a shape, Windows draws that bar itself, the old
-/// way: it came up as a light strip behind the pill when the pill was clicked.
-/// Taking the style away does not last, since showing the window brings it back,
-/// so the messages that draw it are answered with nothing.
+/// way: it came up as a light strip behind the pill. The style comes back with
+/// every change (showing the window is one), so it is taken out of each change
+/// on its way, and the messages that draw a frame are answered with nothing.
 #[cfg(windows)]
 fn no_title_bar(w: &WebviewWindow) {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCPAINT};
+    use windows::Win32::UI::WindowsAndMessaging::*;
     // Not in any header: the theme's own "draw the caption" and "draw the frame".
     const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
     const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+    const FRAME: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
 
     unsafe extern "system" fn quiet(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
         match msg {
             WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => LRESULT(0),
             WM_NCACTIVATE => LRESULT(1),
+            WM_STYLECHANGING if w.0 as i32 == GWL_STYLE.0 => {
+                let out = unsafe { DefSubclassProc(h, msg, w, l) };
+                // SAFETY: this message carries one, and it is there to be changed.
+                let style = unsafe { &mut (*(l.0 as *mut STYLESTRUCT)).styleNew };
+                *style = *style & !FRAME | WS_POPUP.0;
+                out
+            }
             _ => unsafe { DefSubclassProc(h, msg, w, l) },
         }
     }
@@ -400,8 +413,15 @@ fn no_title_bar(w: &WebviewWindow) {
     let window = w.clone();
     // Only the thread a window belongs to may do this.
     let _ = w.run_on_main_thread(move || {
-        if let Ok(hwnd) = window.hwnd() {
-            let _ = unsafe { SetWindowSubclass(HWND(hwnd.0 as *mut _), Some(quiet), 1, 0) };
+        let Ok(hwnd) = window.hwnd() else { return };
+        let hwnd = HWND(hwnd.0 as *mut _);
+        unsafe {
+            let _ = SetWindowSubclass(hwnd, Some(quiet), 1, 0);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE));
+            let _ = SetWindowPos(
+                hwnd, None, 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
         }
     });
 }

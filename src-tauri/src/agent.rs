@@ -181,7 +181,7 @@ fn pick_of(s: &Value) -> Pick {
             ai: "claude".into(),
             model: of("agentModel"),
             effort: of("agentEffort"),
-            access: access("agentAccess"),
+            access: if access("agentAccess") == "key" { "key" } else { "cli" },
             ..Pick::default()
         },
     }
@@ -1617,7 +1617,7 @@ pub fn models(of: &Value, typed: &str) -> Value {
 /// is no longer waited for: it may have been closed.
 pub fn sign_in(who: &str) -> Value {
     static WAITING: Mutex<(u64, Option<sys::Job>)> = Mutex::new((0, None));
-    if !matches!(who, "claude" | "chatgpt") {
+    if who != "chatgpt" {
         return json!({ "ok": false, "why": "bad-ai" });
     }
     let mut turn = 0;
@@ -1853,11 +1853,10 @@ mod tests {
             let v = setup_of(s, "Mail");
             ["ai", "model", "effort", "access", "address"].map(|k| v[k].as_str().unwrap().to_string()).join("|")
         };
-        assert_eq!(said(&s), "claude|opus|max|plan|");
+        assert_eq!(said(&s), "claude|opus|max|cli|", "there is no plan to sign in to for Claude");
         s["agentAccess"] = json!("key");
         assert_eq!(said(&s), "claude|opus|max|key|");
         s["agentAccess"] = json!("cli");
-        assert_eq!(said(&s), "claude|opus|max|cli|");
         assert_eq!(key_for(&pick_of(&s)), Ok(String::new()), "its own program needs no key from here");
         s["agentAi"] = json!("chatgpt");
         assert_eq!(said(&s), "chatgpt|gpt-x|low|plan|");

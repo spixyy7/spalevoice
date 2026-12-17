@@ -38,7 +38,7 @@ const CHECK_CODES = [
   'unreachable', 'bad-address', 'open-address',
 ];
 /** Those that tell the person to sign in, which is done elsewhere for a program used as it is. */
-const SIGNED_OUT = ['claude-signed-out', 'codex-signed-out', 'codex-api-key'];
+const SIGNED_OUT = ['codex-signed-out', 'codex-api-key'];
 const inWords = (lang: UiLang, why: string | undefined, cli: boolean) =>
   t(lang, `agent.check.${cli && why && SIGNED_OUT.includes(why) ? 'cli.' : ''}${why && CHECK_CODES.includes(why) ? why : 'failed'}`);
 
@@ -165,7 +165,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
 
   // Who is signed in already is told so, instead of being asked to sign in.
   useEffect(() => {
-    if (s.agentEnabled && plan) void run('check');
+    if (s.agentEnabled && program) void run('check');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -245,10 +245,11 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
                 value={access}
                 options={[
                   { value: 'cli', label: 'CLI' },
-                  { value: 'plan', label: t(lang, 'agent.access.plan') },
+                  // Anthropic lets no other app offer a sign-in with a Claude plan.
+                  ...(s.agentAi === 'claude' ? [] : [{ value: 'plan' as const, label: t(lang, 'agent.access.plan') }]),
                   { value: 'key', label: t(lang, 'agent.access.key') },
                 ]}
-                onChange={(v) => void patch(s.agentAi === 'claude' ? { agentAccess: v } : { agentChatgptAccess: v })}
+                onChange={(v) => void patch(s.agentAi === 'claude' ? { agentAccess: v === 'key' ? 'key' : 'cli' } : { agentChatgptAccess: v })}
               />
             </Line>
             {plan && (

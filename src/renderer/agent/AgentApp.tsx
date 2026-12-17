@@ -28,6 +28,11 @@ const STAYS_MS: Partial<Record<AgentPlate['phase'], number>> = {
  *  up is not somebody reading, and must not keep it there. */
 const READING_MS = 2500;
 
+/** A step Freefall did not let the AI take, said as what it is. In its own words
+ *  a step that looks like a sign-in read as if the AI were not signed in. */
+const limit = (lang: UiLang, why: string) =>
+  (why.startsWith("the user's limits: ") ? t(lang, `agent.why.limit.${why.includes('sign-in') ? 'secret' : 'yours'}`) : '');
+
 /** What is being said is known by its last words. */
 const tail = (said: string) => (said.length > 90 ? `…${said.slice(said.indexOf(' ', said.length - 84))}` : said);
 
@@ -176,7 +181,7 @@ export const AgentApp: React.FC = () => {
 
   const why = p?.why ?? '';
   const ending = over === 'done' ? p?.text
-    : over === 'failed' || over === 'note' ? (WHY_CODES.includes(why) ? t(lang, `agent.why.${why}`, { app: p?.app ?? '' }) : why || t(lang, 'agent.why.error'))
+    : over === 'failed' || over === 'note' ? (WHY_CODES.includes(why) ? t(lang, `agent.why.${why}`, { app: p?.app ?? '' }) : limit(lang, why) || why || t(lang, 'agent.why.error'))
     : '';
   const heard = busy || phase === 'listening' ? p?.heard : '';
   const said = {
