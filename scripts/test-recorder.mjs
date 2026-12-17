@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import './test-support.mjs';
 
 const { resample, MicRecorder } = await import('../src/renderer/engine/recorder.ts');
+const { VoiceTurns } = await import('../src/renderer/engine/voiceTurns.ts');
 
 /** Signal-to-noise of a resampled pure tone, in dB: project the output onto the
  *  tone it should be and call everything left over noise. Filter edges are
@@ -108,6 +109,53 @@ test('the end of speech says how long it has been quiet', () => {
   play(0.0002, 1500);
   assert.equal(heard.segments, 1);
   assert.deepEqual(heard.voice, ['on', 'off 832']);
+});
+
+test('real-time speech closes at 320 ms, stays quiet, then catches the next command', () => {
+  const events = [];
+  const { play } = listener({
+    turnMs: 320,
+    onSegment: () => events.push('speech'),
+    onVoiceState: (on, ms) => events.push(on ? 'on' : ms),
+  });
+  play(0, 2200);
+  assert.deepEqual(events, []);
+  play(0.2, 700);
+  play(0, 256);
+  assert.deepEqual(events, ['on']);
+  play(0, 64);
+  assert.deepEqual(events, ['on', 'speech', 320]);
+  play(0, 3000);
+  play(0.2, 510);
+  play(0, 1000);
+  assert.deepEqual(events, ['on', 'speech', 320, 'on', 'speech', 320]);
+});
+
+test('recognition overlaps without merging or reversing two commands', async () => {
+  const turns = new VoiceTurns();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const log = [];
+  const accept = (s) => log.push(s);
+  turns.segment(() => first.promise, accept, assert.fail);
+  turns.end(async () => { log.push('end'); });
+  turns.segment(async () => { second.resolve(); return 'second'; }, accept, assert.fail);
+  const done = turns.end(async () => { log.push('end'); });
+  await second.promise;
+  assert.deepEqual(log, []);
+  first.resolve('first');
+  await done;
+  assert.deepEqual(log, ['first', 'end', 'second', 'end']);
+});
+
+test('failed recognition does not block the next command', async () => {
+  const turns = new VoiceTurns();
+  const log = [];
+  turns.segment(async () => { throw Error('offline'); }, assert.fail, (err) => log.push(err.message));
+  turns.end(async () => { log.push('end'); });
+  turns.segment(async () => 'next', (s) => log.push(s), assert.fail);
+  await turns.end(async () => { log.push('end'); });
+  assert.deepEqual(log, ['offline', 'end', 'next', 'end']);
 });
 
 test('muted, nothing is heard, and what was said before is still handed on', () => {

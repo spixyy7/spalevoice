@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MicRecorder, PREROLL_MS, canRemovePcSound, encodeWavBase64 } from './recorder';
+import { VoiceTurns } from './voiceTurns';
 import voiceModelUrl from './silero-vad.bin?url';
 import { playCue, setCueVolume, setCuePack } from '../audio/cues';
 import type {
@@ -21,11 +22,13 @@ interface DictationSession {
   /** How long a pause ends a turn, in a session that stays open from one
    *  request to the next (a conversation with the AI). 0 in every other. */
   readonly turnMs: number;
+  readonly realtime: VoiceTurns | null;
   /** Counts up whenever somebody starts or stops speaking, so that a pause
    *  that was being waited for knows it was broken. */
   turn: number;
   /** From the first word until the pause that ends it. */
   inTurn: boolean;
+  voiceAt?: number;
   muted: boolean;
   close: Promise<void> | null;
   closeSettled: boolean;
@@ -233,6 +236,7 @@ export const EngineApp: React.FC = () => {
     return { id: ++nextSessionId.current, recording, ready: false, cancelled: false, closed: false,
       recorder: null, transcriptions: Promise.resolve(), outputs: Promise.resolve(),
       anyInjected: false, failed: false, turnMs, turn: 0, inTurn: false, muted: false,
+      realtime: turnMs > 0 && turnMs < 1000 ? new VoiceTurns() : null,
       close: null, closeSettled: false };
   }
 
@@ -251,7 +255,24 @@ export const EngineApp: React.FC = () => {
     if (!session.turnMs) return;
     const mine = ++session.turn;
     if (speaking) {
+      session.voiceAt = performance.now();
       if (!session.inTurn) { session.inTurn = true; void window.spaleVoice?.dictationSpeaking?.(); }
+      return;
+    }
+    if (session.realtime && silentMs >= session.turnMs) {
+      session.inTurn = false;
+      // A second voice onset must never erase the preceding pause while
+      // speech recognition is in flight. No background-window timer here.
+      session.transcriptions = session.realtime.end(async () => {
+        await session.outputs;
+        if (!canContinue(session)) return;
+        try {
+          await window.spaleVoice.dictationTurn();
+          if (canContinue(session) && session.inTurn) await window.spaleVoice.dictationSpeaking();
+        } catch {
+          if (canContinue(session)) fault(session, 'Could not send the voice command.');
+        }
+      });
       return;
     }
     const same = () => canContinue(session) && session.recording && session.turn === mine;
@@ -269,27 +290,30 @@ export const EngineApp: React.FC = () => {
     if (!canContinue(session) || !session.recording) return;
     // When it was spoken. It can wait in line behind a slow one, and "allow"
     // must not answer a question that came up after it was said.
-    const spoken = performance.now() - samples.length / 16 + PREROLL_MS;
+    const estimate = performance.now() - samples.length / 16 + PREROLL_MS;
+    // The pre-roll can be shorter right after another request. Never date
+    // a permission reply later than the moment we heard the voice start.
+    const spoken = Math.min(estimate, session.voiceAt ?? estimate);
     const age = () => Math.max(0, performance.now() - spoken);
-    session.transcriptions = session.transcriptions.then(async () => {
-      // Guard at dequeue, then again after the provider settles. A timeout does
-      // not grant an old job permission to enter the next session's queues.
+    const recognise = async () => {
       if (!canContinue(session)) return;
-      let wav: string;
-      try { wav = encodeWavBase64(samples); } catch { return; }
-      try {
-        const res = await window.spaleVoice.transcribe(wav, langRef.current, age());
-        if (!canContinue(session)) return;
-        if (res?.error) {
-          fault(session, res.error);
-        } else if (res?.text) {
-          enqueueInjection(session, res.text + ' ', age);
-          if (session.recording) pushState({ state: 'recording' });
-        }
-      } catch (err) {
-        if (canContinue(session)) fault(session, (err as Error)?.message || 'transcription failed');
+      return window.spaleVoice.transcribe(encodeWavBase64(samples), langRef.current, age());
+    };
+    const accept = (res: Awaited<ReturnType<typeof recognise>>) => {
+      if (!canContinue(session)) return;
+      if (res?.error) {
+        fault(session, res.error);
+      } else if (res?.text) {
+        enqueueInjection(session, res.text + ' ', age);
+        if (session.recording) pushState({ state: 'recording' });
       }
-    });
+    };
+    const fail = (err: unknown) => {
+      if (canContinue(session)) fault(session, (err as Error)?.message || 'transcription failed');
+    };
+    session.transcriptions = session.realtime
+      ? session.realtime.segment(recognise, accept, fail)
+      : session.transcriptions.then(recognise).then(accept, fail);
   }
 
   function enqueueInjection(session: DictationSession, text: string, age: () => number): void {
@@ -319,6 +343,7 @@ export const EngineApp: React.FC = () => {
       removePcSound: removePcSoundRef.current,
       // A conversation is mostly silence; the host ends one that is forgotten.
       autoStopMs: session.turnMs ? 0 : autoStopMsRef.current,
+      turnMs: session.turnMs,
       onVoiceState: (speaking, silentMs) => { if (ownsRecorder(session, rec)) onVoice(session, speaking, silentMs ?? 0); },
       onSegment: (samples) => { if (ownsRecorder(session, rec)) enqueueSegment(session, samples); },
       onAutoStop: () => {

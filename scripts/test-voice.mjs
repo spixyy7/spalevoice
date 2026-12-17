@@ -71,20 +71,23 @@ function scene(seconds, ...parts) {
   return out;
 }
 
-function listen(x, detector = true) {
+function listen(x, detector = true, turnMs = 0) {
+  const frame = turnMs ? 512 : FRAME;
   const segments = [];
   const turns = [];
   let now = 0;
   const rec = new MicRecorder({
+    turnMs,
     onSegment: (s) => segments.push(s.length / RATE),
     onVoiceState: (on) => (on ? turns.push([now, Infinity]) : (turns[turns.length - 1][1] = now)),
   });
   rec.sampleRate = RATE;
-  rec.frameMs = (FRAME / RATE) * 1000;
-  rec.band = new SpeechBand(RATE, FRAME);
-  rec.levels = new Float32Array(39);
+  if (turnMs) rec.warmupLeftMs = 0;
+  rec.frameMs = (frame / RATE) * 1000;
+  rec.band = new SpeechBand(RATE, frame);
+  rec.levels = new Float32Array(Math.round(2500 / rec.frameMs));
   if (detector) rec.voice = new VoiceDetector(weights);
-  for (let i = 0; i + FRAME <= x.length; i += FRAME) { now = i / RATE; rec.onFrame(x.subarray(i, i + FRAME)); }
+  for (let i = 0; i + frame <= x.length; i += frame) { now = i / RATE; rec.onFrame(x.subarray(i, i + frame)); }
   return { segments, turns };
 }
 
@@ -116,6 +119,14 @@ test('in a quiet room both ways of listening hear the same', () => {
 test('a short word is heard', () => {
   const { segments } = listen(scene(6, [3, scaled(voice(0.3), 0.04)]));
   assert.equal(segments.length, 1);
+});
+
+test('live mode picks up the first word and a correction through the real voice detector', () => {
+  const x = scene(6, [0, scaled(voice(0.6), 0.05)], [1.4, scaled(voice(1), 0.05)]);
+  const { segments, turns } = listen(x, true, 320);
+  assert.equal(segments.length, 2, JSON.stringify(turns));
+  assert.ok(turns[0][1] < 1.4 && turns[1][1] < 3.2, JSON.stringify(turns));
+  assert.deepEqual(listen(scene(5, [0, scaled(tune(5), 0.05)]), true, 320).segments, []);
 });
 
 test('the detector takes the sound in pieces of any size', () => {

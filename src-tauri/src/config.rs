@@ -164,6 +164,7 @@ pub fn default_settings() -> Value {
         "agentMemory": true,
         "agentNotes": [],
         "agentTalk": false,
+        "agentRealtime": false,
         "agentPause": 2,
         "agentCommand": "",
         "agentSight": "app",
@@ -1020,7 +1021,7 @@ fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
     }
     let ask = merged.get("agentSwitchAsk").and_then(Value::as_bool) != Some(false);
     merged.insert("agentSwitchAsk".into(), json!(ask));
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame", "agentArrow", "agentMemory"] {
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentRealtime", "agentFrame", "agentArrow", "agentMemory"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
@@ -1701,7 +1702,7 @@ mod tests {
                 { "id": "a1", "name": "One", "maker": "gemini", "model": "g", "effort": "low", "address": "" },
                 { "id": "b2", "name": "Two", "maker": "openai-compatible", "model": "m", "effort": "", "address": "https://ai.example/v1" },
             ],
-            "agentMemory": false, "agentNotes": ["Ana is ana_k"], "agentTalk": true, "agentPause": 3,
+            "agentMemory": false, "agentNotes": ["Ana is ana_k"], "agentTalk": true, "agentRealtime": true, "agentPause": 3,
             "agentSight": "screen", "agentHands": "screen", "agentFrame": true, "agentArrow": false,
             "agentArrowColor": "#12AB9F", "agentArrowColors": ["#12AB9F"], "agentSwitch": false, "agentSwitchAsk": false,
             "agentAppsMode": "listed", "agentApps": ["Excel"], "agentBlockedApps": ["KeePass"], "agentPictures": true,
@@ -2569,6 +2570,7 @@ mod profile_tests {
         assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyAgent"], json!(["Control+Alt+J"]));
         assert_eq!(s["hotkeyProfiles"][0]["hotkeys"]["hotkeyAgentMute"], json!(["Control+Alt+M"]));
         assert_eq!(s["agentTalk"], json!(false));
+        assert_eq!(s["agentRealtime"], json!(false));
         let s = migrate(&json!({ "hotkeyAgent": [], "hotkeyAgentStop": [] }));
         assert_eq!(s["hotkeyAgent"], json!([]));
         assert_eq!(s["hotkeyAgentStop"], json!([]));

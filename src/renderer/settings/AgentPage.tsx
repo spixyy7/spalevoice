@@ -122,6 +122,9 @@ export const AgentPage: React.FC<{
         <Row label={t(lang, 'agent.key.label')} desc={t(lang, s.agentTalk ? 'agent.key.desc.talk' : 'agent.key.desc')}>{shortcut('hotkeyAgent')}</Row>
         <SwitchRow label={t(lang, 'agent.talk.label')} desc={t(lang, 'agent.talk.desc')} checked={s.agentTalk} onChange={(v) => void patch({ agentTalk: v })} />
         {s.agentTalk && (
+          <SwitchRow label={t(lang, 'agent.realtime.label')} desc={t(lang, 'agent.realtime.desc')} checked={s.agentRealtime} onChange={(v) => void patch({ agentRealtime: v })} />
+        )}
+        {s.agentTalk && !s.agentRealtime && (
           <Row label={t(lang, 'agent.pause.label')} desc={t(lang, 'agent.pause.desc')}>
             <Segmented
               value={String(s.agentPause)}

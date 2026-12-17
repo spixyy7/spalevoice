@@ -152,12 +152,17 @@ read all of it. Its square stops everything, and so does **Esc** pressed twice.
 
 With **Keep listening** on you press the shortcut once and just talk:
 
-- It notices when you speak and when you stop. After a pause of 1, 2 or 3 seconds
-  the AI does what you said, in the app that is in front then, and listens again.
-  What you say while it works waits its turn.
+- Switch on **Real-time commands** to keep listening through long pauses. After about
+  320 ms of quiet, SpaleVoice sends the phrase for transcription. Speak again
+  even while Claude, ChatGPT or another AI is working. A new recognized
+  command interrupts the running task. Actions already
+  taken stay in effect. The microphone stays open for local speech detection.
+  Silence alone starts no upload. Transcription and model response times vary.
+- Turn off Real-time commands to choose a pause of 1, 2 or 3 seconds and
+  let the running request finish first. This mode ends after five idle minutes.
 - On its own, the word "stop" stops what is running (so do "stani", "prekini",
-  "停止" and a few more), and "stop listening" ends it. So do the shortcut pressed again, the ✕ on the pill and five quiet
-  minutes. A dictation takes the microphone over and ends it too.
+  "停止" and a few more), and "stop listening" ends listening. So do the shortcut
+  pressed again, the ✕ on the pill and starting a dictation.
 - A question can be answered out loud: "allow", "always allow" or "decline" ("dozvoli",
   "uvek dozvoli" and "odbij" where Serbian is recognised, "允许", "始终允许" and "不允许"
   in Chinese). A plain "yes" or a greeting is not an allow, and whoever says both gets a
@@ -196,7 +201,7 @@ or an API key. **Check** on the page says what is missing.
   Codex, *Standard* requests regular processing, and *Fast* requests faster
   processing on supported models. Fast may use more of your plan. Changing
   speed keeps your model and thinking effort.
-- With ChatGPT and whole-screen control, short requests such as "open Brave"
+- With whole-screen control, short requests such as "open Brave"
   and "scroll down" can run locally. SpaleVoice can also open YouTube, Google
   and Gmail in a supported default browser when your app and action settings
   allow it. A longer request such as "open YouTube and find a song" goes to

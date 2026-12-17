@@ -60,7 +60,7 @@ const MOCK = `
     soundOnRecord: true, soundOnInsert: false, soundVolume: 0.8,
     hotkeyToggleRecord: ['Control+Alt+K'], hotkeyToggleCloud: ['Control+Alt+B'], hotkeyPauseResume: [],
     hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'], hotkeyAgentMute: ['Control+Alt+M'], hotkeyAgentStop: ['Control+Alt+X'],
-    agentTalk: false, agentPause: 2,
+    agentTalk: false, agentRealtime: false, agentPause: 2,
     agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentCommand: '', agentAccess: 'cli', agentChatgptAccess: 'plan', agentChatgptModel: '', agentChatgptEffort: 'low', agentOpenaiModel: '', agentOpenaiEffort: '', agentAis: [], agentAiId: '', agentMemory: true, agentNotes: [],
     agentEffort: '', agentSight: 'app', agentHands: 'app', agentFrame: false, agentArrow: true, agentArrowColor: '#4C8DFF', agentArrowColors: ['#12AB9F', '#FFD23F', '#C2410C'], agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,

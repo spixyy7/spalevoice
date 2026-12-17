@@ -68,6 +68,8 @@ export interface MicOptions {
   removePcSound?: boolean;
   /** Stop the session after this many ms of unbroken silence. 0 = never. */
   autoStopMs?: number;
+  /** In a live conversation the speech gate can end the turn itself. */
+  turnMs?: number;
   onSegment: (samples: Float32Array) => void;
   onError?: (err: Error) => void;
   /** Speech began, or it ended `silentMs` ago (Infinity: nothing more can come). */
@@ -467,11 +469,11 @@ export class MicRecorder {
       console.warn(`[recorder] the runtime refused 16 kHz and gave ${this.sampleRate} Hz — resampling here instead`);
     }
 
-    // 64 ms of audio per frame at 16 kHz, 85 ms at 48 kHz — either is fine for
-    // the VAD timers, which work in milliseconds from `frameMs`.
-    const frameSize = this.sampleRate <= 24000 ? 1024 : 4096;
+    // One 32 ms detector window in real time, two for normal dictation.
+    const realtime = !!this.opts.turnMs && this.opts.turnMs < SILENCE_HANG_MS;
+    const frameSize = this.sampleRate === 16000 && realtime ? 512 : this.sampleRate <= 24000 ? 1024 : 4096;
     this.frameMs = (frameSize / this.sampleRate) * 1000;
-    this.warmupLeftMs = WARMUP_MS;
+    this.warmupLeftMs = realtime && this.opts.voiceModel ? 0 : WARMUP_MS;
     this.idleMs = 0;
     this.autoStopped = false;
     this.noiseFloor = this.baseThreshold;
@@ -628,7 +630,9 @@ export class MicRecorder {
     else this.silenceMs += this.frameMs;
 
     // A long utterance is closed at the first breath rather than at a wall.
-    const hang = this.segMs >= SOFT_SEGMENT_MS ? SOFT_HANG_MS : SILENCE_HANG_MS;
+    const turn = this.opts.turnMs || 0;
+    const hang = turn && turn < SILENCE_HANG_MS ? turn
+      : this.segMs >= SOFT_SEGMENT_MS ? SOFT_HANG_MS : SILENCE_HANG_MS;
     if (this.silenceMs >= hang) this.flush();
     else if (this.segMs >= MAX_SEGMENT_MS) this.flush(true);
   }
@@ -659,8 +663,20 @@ export class MicRecorder {
     if (!midSpeech) {
       this.speaking = false;
       this.silenceMs = 0;
-      this.opts.onVoiceState?.(false, silentMs);
+      // Each real-time command starts with a fresh detector. Its recurrent
+      // state from the previous voice can suppress a short correction.
+      if (this.opts.turnMs && this.opts.turnMs < SILENCE_HANG_MS) this.voice?.reset();
     }
+    // Let the engine enqueue the audio before it marks the end of this turn.
+    // A rejected noise still closes the gate and clears the speaking light.
+    try {
+      this.deliver(frames, voicedMs, voicedRms, peak, floor);
+    } finally {
+      if (!midSpeech) this.opts.onVoiceState?.(false, silentMs);
+    }
+  }
+
+  private deliver(frames: Float32Array[], voicedMs: number, voicedRms: number, peak: number, floor: number): void {
     if (frames.length === 0) return;
 
     // The gate opened, but did anybody speak? A click, a chair, a breath on the

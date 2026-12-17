@@ -464,6 +464,8 @@ export interface UserSettings {
   agentNotes: string[];
   /** Keep listening after a request, for the next one. */
   agentTalk: boolean;
+  /** Send on a short pause and replace an unfinished request. */
+  agentRealtime: boolean;
   /** The quiet, in seconds, after which what was said is a whole request. */
   agentPause: number;
   /** Where Freefall is, when it is not where a terminal finds it. */

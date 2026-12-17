@@ -319,6 +319,8 @@ fn talk_command(program: &PathBuf, key: &str) -> Command {
 // ─── The session ─────────────────────────────────────────────────────────────
 
 struct Live {
+    /// Ignore the previous request's remaining events up to the stop acknowledgement.
+    stopping: VecDeque<u64>,
     gen: u64,
     setup: Value,
     /// The notes it was last told about.
@@ -507,8 +509,7 @@ pub fn spoken_answer(heard: &str) -> String {
 /// be read, so it was meant for something else.
 const READ_FIRST: Duration = Duration::from_millis(600);
 
-/// A conversation nobody says anything in ends by itself: a microphone must
-/// not stay open because it was forgotten.
+/// Only the explicit real-time mode keeps detecting speech through long pauses.
 const QUIET: Duration = Duration::from_secs(5 * 60);
 
 /// What one recognised piece of speech asks for.
@@ -559,6 +560,11 @@ struct State {
     /// and a pause sends what was said.
     talk: bool,
     talks: u64,
+    realtime: bool,
+    /// A complete command replacing the active one. Kept apart from speech
+    /// still being recognised while Freefall releases the desktop.
+    replacement: Option<String>,
+    request: u64,
     /// The pause has come: what is in `said` is a whole request.
     ready: bool,
     /// How the request before ended, while the next one is listened for.
@@ -615,6 +621,8 @@ impl State {
         self.muted = false;
         self.speaking = false;
         self.talk = false;
+        self.realtime = false;
+        self.replacement = None;
         self.ready = false;
         self.said.clear();
     }
@@ -654,10 +662,48 @@ impl State {
         Heard::Words
     }
 
-    /// The next request, when one was said to the end and nothing is being
-    /// worked on.
+    /// Interrupt only after there are actual words. A breath, an answer to a
+    /// permission question or a transcription failure leaves the task alone.
+    fn replace_if_busy(&mut self) -> bool {
+        if !self.realtime || !self.busy || !self.ready || self.said.is_empty() {
+            return false;
+        }
+        self.replacement = Some(std::mem::take(&mut self.said));
+        self.ready = false;
+        self.questions.clear();
+        self.own.clear();
+        self.phase = "thinking";
+        true
+    }
+
+    fn interrupt(&mut self) {
+        let Some(l) = self.live.as_mut() else {
+            self.settle("stopped", "", "");
+            return;
+        };
+        if l.stopping.back() != Some(&self.request) {
+            if l.tell(json!({ "do": "stop" })) {
+                l.stopping.push_back(self.request);
+            } else {
+                self.live.take().unwrap().end();
+                self.settle("stopped", "", "");
+            }
+        }
+    }
+
+    fn current(&self, request: u64) -> bool {
+        self.busy && self.request == request && self.replacement.is_none()
+    }
+
+    /// Never let two requests drive the same desktop together.
     fn next(&mut self) -> Option<String> {
-        if self.busy || !self.ready || self.said.is_empty() {
+        if self.busy {
+            return None;
+        }
+        if self.replacement.is_some() {
+            return self.replacement.take();
+        }
+        if !self.ready || self.said.is_empty() {
             return None;
         }
         self.ready = false;
@@ -793,7 +839,7 @@ fn ensure(app: &AppHandle, st: &mut State) -> Result<(), &'static str> {
     st.gens += 1;
     let gen = st.gens;
     let notes = notes_in(s.get("agentNotes"));
-    let mut live = Live { gen, setup: setup.clone(), notes, stdin, job, used: Instant::now() };
+    let mut live = Live { gen, setup: setup.clone(), notes, stdin, job, used: Instant::now(), stopping: VecDeque::new() };
     let mut start = setup;
     if start["memory"] == json!(true) {
         start["notes"] = json!(live.notes);
@@ -840,6 +886,15 @@ fn elsewhere(a: &Value, b: &Value) -> bool {
     rules(a) == rules(b)
 }
 
+fn for_request(stops: &mut VecDeque<u64>, request: u64, event: Option<&str>) -> bool {
+    if stops.is_empty() { return true; }
+    match event {
+        Some("stopped") => stops.pop_front() == Some(request),
+        Some("closed" | "gone") => true,
+        _ => false,
+    }
+}
+
 fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
     let word = |k: &str| e.get(k).and_then(Value::as_str);
     let mut esc = word("event") == Some("closed") && word("why") == Some("esc");
@@ -848,16 +903,23 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
         if st.live.as_ref().map(|l| l.gen) != Some(gen) {
             return; // a session that has been replaced has nothing more to say
         }
+        let request = st.request;
+        if !for_request(&mut st.live.as_mut().unwrap().stopping, request, word("event")) {
+            return;
+        }
+        if matches!(word("event"), Some("closed" | "gone")) {
+            st.replacement = None;
+        }
         if e.get("event").and_then(Value::as_str) == Some("app") && st.busy {
             let part = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let (a, id, name, heard) = (app.clone(), part("id"), part("name"), st.heard.clone());
             // Finding, asking and opening all take their time.
-            std::thread::spawn(move || go(&a, gen, &id, &name, &heard));
+            std::thread::spawn(move || go(&a, request, &id, &name, &heard));
         }
         if word("event") == Some("memory") && st.busy {
             let part = |k: &str| word(k).unwrap_or("").to_string();
             let (a, id, add, drop, heard) = (app.clone(), part("id"), part("add"), part("drop"), st.heard.clone());
-            std::thread::spawn(move || keep(&a, gen, &id, &add, &drop, &heard));
+            std::thread::spawn(move || keep(&a, request, &id, &add, &drop, &heard));
         }
         // Esc is pressed for a hundred other reasons while nothing is done here.
         esc &= st.busy;
@@ -888,7 +950,7 @@ fn hear_back(app: &AppHandle, gen: u64, e: &Value) {
 /// named the app themselves; when they did not, they are asked, because then
 /// it is the AI's idea, or that of something it read on the screen. Not when
 /// they gave it the whole screen: it can click its way there as it is.
-fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
+fn go(app: &AppHandle, request: u64, id: &str, wanted: &str, heard: &str) {
     let s = crate::config::settings();
     let mut reply = json!({ "do": "app", "id": id, "ok": false });
     let open = || json!(crate::agent_apps::open_names(|f| enterable(&s, f).is_ok()));
@@ -898,7 +960,7 @@ fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
             reply["why"] = json!("none");
             reply["open"] = open();
         }
-        Some(found) => match enter(app, gen, &s, &found, heard, &from) {
+        Some(found) => match enter(app, request, &s, &found, heard, &from) {
             Ok((exe, front)) => {
                 // Here already, so it may have meant another one.
                 if same_app(&exe, &from) {
@@ -912,7 +974,7 @@ fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
         },
     }
     let mut st = state().lock().unwrap();
-    if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
+    if !st.current(request) {
         return; // stopped in the meantime
     }
     if reply["ok"] == json!(true) {
@@ -922,8 +984,8 @@ fn go(app: &AppHandle, gen: u64, id: &str, wanted: &str, heard: &str) {
         }
     }
     crate::logline(&match reply["why"].as_str() {
-        Some(why) => format!("[agent] session {gen} did not change apps ({why})"),
-        None => format!("[agent] session {gen} goes to {}", st.target),
+        Some(why) => format!("[agent] request {request} did not change apps ({why})"),
+        None => format!("[agent] request {request} goes to {}", st.target),
     });
     let target = st.target.clone();
     if let Some(l) = st.live.as_mut() {
@@ -947,7 +1009,7 @@ fn enterable(s: &Value, found: &crate::agent_apps::Found) -> Result<(), &'static
 
 fn enter(
     app: &AppHandle,
-    gen: u64,
+    request: u64,
     s: &Value,
     found: &crate::agent_apps::Found,
     heard: &str,
@@ -957,8 +1019,9 @@ fn enter(
     let here = found.hwnd.is_some() && found.exe.as_deref().is_some_and(|e| same_app(e, from));
     let asks = s.get("agentSwitchAsk").and_then(Value::as_bool) != Some(false);
     if !here && asks && !anywhere(s) && !crate::agent_apps::named(heard, &found.names) {
-        ask(app, gen, GOING, format!("go to \"{}\"", found.names[0]))?;
+        ask(app, request, GOING, format!("go to \"{}\"", found.names[0]))?;
     }
+    if !state().lock().unwrap().current(request) { return Err("stopped"); }
     let here = match found.hwnd {
         Some(_) => found.clone(),
         None => crate::agent_apps::launch(found).ok_or("none")?,
@@ -966,15 +1029,16 @@ fn enter(
     // What opened can be another program than the Start menu let on.
     enterable(s, &here)?;
     let (Some(hwnd), Some(exe)) = (here.hwnd, here.exe) else { return Err("none") };
+    if !state().lock().unwrap().current(request) { return Err("stopped"); }
     Ok((exe, crate::agent_apps::bring_to_front(hwnd)))
 }
 
 /// A question of our own, in the pill. Ok when the person said yes to it.
-fn ask(app: &AppHandle, gen: u64, id: &str, what: String) -> Result<(), &'static str> {
+fn ask(app: &AppHandle, request: u64, id: &str, what: String) -> Result<(), &'static str> {
     let (tell, answer) = channel();
     {
         let mut st = state().lock().unwrap();
-        if !st.busy || st.live.as_ref().map(|l| l.gen) != Some(gen) {
+        if !st.current(request) {
             return Err("stopped");
         }
         // Asked twice at once, the first one is no longer waited for.
@@ -993,7 +1057,9 @@ fn ask(app: &AppHandle, gen: u64, id: &str, what: String) -> Result<(), &'static
         Ok(false) => Err("no"),
         Err(gone) => {
             if gone == std::sync::mpsc::RecvTimeoutError::Timeout {
-                state().lock().unwrap().questions.retain(|q| q.id != id);
+                let mut st = state().lock().unwrap();
+                if st.current(request) { st.questions.retain(|q| q.id != id); }
+                drop(st);
                 plate(app);
             }
             Err("no")
@@ -1048,7 +1114,7 @@ fn spoke_of_memory(heard: &str) -> bool {
     WORDS.iter().any(|w| heard.contains(w)) || heard.contains('忘')
 }
 
-fn keep(app: &AppHandle, gen: u64, id: &str, add: &str, drop: &str, heard: &str) {
+fn keep(app: &AppHandle, request: u64, id: &str, add: &str, drop: &str, heard: &str) {
     let one = |x: &str| notes_in(Some(&json!([x]))).pop().unwrap_or_default();
     let (add, drop) = (one(add), one(drop));
     let on = || crate::config::settings()["agentMemory"] == json!(true);
@@ -1058,26 +1124,29 @@ fn keep(app: &AppHandle, gen: u64, id: &str, add: &str, drop: &str, heard: &str)
         }
         if !spoke_of_memory(heard) {
             let what = if add.is_empty() { format!("forget \"{drop}\"") } else { format!("remember \"{add}\"") };
-            ask(app, gen, KEEPING, what)?;
+            ask(app, request, KEEPING, what)?;
         }
         // As they are now: they can be changed in Settings while it is asked.
         let next = with_note(&notes_in(crate::config::settings().get("agentNotes")), &add, &drop)?;
-        if let Some(l) = state().lock().unwrap().live.as_mut().filter(|l| l.gen == gen) {
-            l.notes = next.clone();
+        {
+            let mut st = state().lock().unwrap();
+            if !st.current(request) { return Err("stopped"); }
+            if let Some(l) = st.live.as_mut() { l.notes = next.clone(); }
         }
         crate::dispatch::apply_settings_patch(app, &json!({ "agentNotes": next }));
         Ok(next)
     }();
     crate::logline(&match &kept {
-        Ok(notes) => format!("[agent] session {gen} has {} notes now", notes.len()),
-        Err(why) => format!("[agent] session {gen} did not change its notes ({why})"),
+        Ok(notes) => format!("[agent] request {request} has {} notes now", notes.len()),
+        Err(why) => format!("[agent] request {request} did not change its notes ({why})"),
     });
     let reply = match kept {
         Ok(notes) => json!({ "do": "memory", "id": id, "ok": true, "notes": notes }),
         Err(why) => json!({ "do": "memory", "id": id, "ok": false, "why": why }),
     };
-    if let Some(l) = state().lock().unwrap().live.as_mut().filter(|l| l.gen == gen) {
-        l.tell(reply);
+    let mut st = state().lock().unwrap();
+    if st.current(request) {
+        if let Some(l) = st.live.as_mut() { l.tell(reply); }
     }
 }
 
@@ -1091,9 +1160,7 @@ pub fn prepare(app: &AppHandle, talk: bool) -> bool {
         let mut st = state().lock().unwrap();
         // Speaking again replaces whatever is still being done.
         if st.busy {
-            if let Some(l) = st.live.as_mut() {
-                l.tell(json!({ "do": "stop" }));
-            }
+            st.interrupt();
         }
         st.hang_up();
         st.settle("starting", "", "");
@@ -1102,6 +1169,7 @@ pub fn prepare(app: &AppHandle, talk: bool) -> bool {
         st.talk = talk;
         st.talks += 1;
         let s = crate::config::settings();
+        st.realtime = talk && s["agentRealtime"] == true;
         aim(&s, &mut st);
         match fits(&s, &st.target) {
             Ok(()) => None,
@@ -1148,8 +1216,13 @@ fn aim(s: &Value, st: &mut State) {
 /// How long a pause sends what was said, when the key starts a conversation.
 pub fn pause_ms() -> Option<u64> {
     let s = crate::config::settings();
-    let talk = s.get("agentTalk").and_then(Value::as_bool) == Some(true);
-    talk.then(|| s.get("agentPause").and_then(Value::as_u64).unwrap_or(2) * 1000)
+    conversation_pause(&s)
+}
+
+fn conversation_pause(s: &Value) -> Option<u64> {
+    if s["agentTalk"] != true { return None; }
+    if s["agentRealtime"] == true { return Some(320); }
+    Some(s.get("agentPause").and_then(Value::as_u64).unwrap_or(2) * 1000)
 }
 
 /// Is a conversation going on?
@@ -1170,7 +1243,7 @@ fn watch_quiet(app: &AppHandle) {
         std::thread::sleep(Duration::from_secs(5));
         let over = {
             let st = state().lock().unwrap();
-            if !st.talk || st.talks != mine {
+            if !st.talk || st.talks != mine || st.realtime {
                 return;
             }
             !st.busy && st.said.is_empty() && st.last.is_none_or(|t| t.elapsed() >= QUIET)
@@ -1233,10 +1306,12 @@ pub fn turn(app: &AppHandle) {
     plate(app);
 }
 
-/// Send the next request of a conversation if there is one. What was said
-/// while the AI was working has waited for it to be done.
+/// In real time, wait only for cancellation of the previous action, never its answer.
 fn go_on(app: &AppHandle) -> bool {
     let mut st = state().lock().unwrap();
+    if st.replace_if_busy() {
+        st.interrupt();
+    }
     let Some(said) = st.next() else { return false };
     // The person may have gone to another app since. Where they have not, the AI
     // stays where it is: that can be an app Windows kept in the background.
@@ -1320,13 +1395,18 @@ pub fn finish(app: &AppHandle) {
     {
         let mut st = state().lock().unwrap();
         let (said, talk) = (std::mem::take(&mut st.said), st.talk);
+        let replacement = st.replacement.take();
+        let realtime = st.realtime;
         st.hang_up();
         if st.busy {
             // The conversation ended while the AI is at work. What was said
             // meanwhile is the last request of it.
             st.said = said;
             st.ready = true;
+            st.replacement = replacement;
+            st.realtime = realtime;
             drop(st);
+            go_on(app);
             plate(app);
             return;
         }
@@ -1354,7 +1434,7 @@ pub fn finish(app: &AppHandle) {
 /// Only a literal, complete request from the microphone can take this path.
 /// Neither a model response nor a page can supply a URL or extra arguments.
 fn site_request(s: &Value, said: &str) -> Option<(&'static str, &'static str)> {
-    if !enabled_in(s) || text(s, "agentAi") != "chatgpt" || !anywhere(s)
+    if !enabled_in(s) || !anywhere(s)
         || text(s, "agentOther") != "always"
         || ["agentPress", "agentType", "agentKeys"].iter().any(|k| s[*k] != true)
     {
@@ -1372,6 +1452,7 @@ fn site_request(s: &Value, said: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn submit(app: &AppHandle, st: &mut State, said: String) {
+    st.request += 1;
     crate::logline(&format!("[agent] a request of {} chars", said.chars().count()));
     let s = crate::config::settings();
     if let Some((name, url)) = site_request(&s, &said) {
@@ -1418,9 +1499,8 @@ pub fn stop(app: &AppHandle) {
             crate::relay::cancel(app, "pill");
             return;
         }
-        if let Some(l) = st.live.as_mut() {
-            l.tell(json!({ "do": "stop" }));
-        }
+        st.interrupt();
+        st.replacement = None;
         st.said.clear();
         st.settle("stopped", "", "");
     }
@@ -1469,7 +1549,12 @@ pub fn answer(app: &AppHandle, id: &str, reply: Reply) {
 /// A setting changed. A session that was started under other rules ends now,
 /// also in the middle of a request: switching something off has to mean it.
 pub fn settings_changed(app: &AppHandle) {
-    if !enabled_in(&crate::config::settings()) {
+    let settings = crate::config::settings();
+    let lost_listening = {
+        let st = state().lock().unwrap();
+        st.talk && (settings["agentTalk"] != true || (st.realtime && settings["agentRealtime"] != true))
+    };
+    if !enabled_in(&settings) || lost_listening {
         hang_up(app, "switched off");
     }
     let closed = {
@@ -1485,6 +1570,7 @@ pub fn settings_changed(app: &AppHandle) {
                 l.end();
             }
             // The next request starts a session under the new rules.
+            st.replacement = None;
             if st.talk && st.mic {
                 st.settle("stopped", "", "");
             } else {
@@ -1890,6 +1976,11 @@ mod tests {
         for said in ["Open YouTube.", "otvori jutjub", "Иди на YouTube!"] {
             assert_eq!(site_request(&s, said), Some(("YouTube", "https://www.youtube.com/")));
         }
+        for ai in ["claude", "chatgpt", "other"] {
+            let mut other = s.clone();
+            other["agentAi"] = json!(ai);
+            assert!(site_request(&other, "Otvori YouTube").is_some());
+        }
         for said in ["open YouTube and play", "don't open YouTube", "open youtube.com/abc", "open example.org", "otvori gmail pa pošalji"] {
             assert_eq!(site_request(&s, said), None);
         }
@@ -2084,6 +2175,47 @@ mod tests {
         let mut st = State { phase: "starting", open: true, talk: true, ..State::default() };
         assert!(st.microphone(true));
         st
+    }
+
+    #[test]
+    fn realtime_replaces_work_only_after_a_complete_spoken_command() {
+        assert_eq!(conversation_pause(&json!({"agentRealtime":true})), None);
+        assert_eq!(conversation_pause(&json!({"agentTalk":true,"agentRealtime":true,"agentPause":2})), Some(320));
+        assert_eq!(conversation_pause(&json!({"agentTalk":true,"agentRealtime":false,"agentPause":2})), Some(2000));
+        let mut st = conversation();
+        st.realtime = true;
+        st.busy = true;
+        st.request = 4;
+        st.take(&json!({"event":"question","id":"k4","what":"permit"}));
+        assert!(!st.replace_if_busy());
+        st.questions[0].asked = Instant::now() - 2 * READ_FIRST;
+        assert_eq!(st.hear("Allow", Instant::now()), Heard::Answer("k4".into(), Reply::Yes));
+        assert!(!st.replace_if_busy());
+        st.hear("Otvori Brave", Instant::now());
+        assert!(!st.replace_if_busy());
+        st.ready = true;
+        assert!(st.replace_if_busy());
+        assert!(st.questions.is_empty());
+        assert!(!st.current(4));
+        assert_eq!(st.next(), None);
+        st.hear("Skroluj", Instant::now());
+        st.take(&json!({"event":"stopped"}));
+        assert_eq!(st.next().as_deref(), Some("Otvori Brave"));
+        assert_eq!(st.said, "Skroluj");
+        assert_eq!(st.next(), None);
+    }
+
+    #[test]
+    fn late_events_cannot_operate_on_a_replacement_request() {
+        let mut stops = VecDeque::from([7, 8]);
+        for event in ["done", "app", "memory", "question", "failed", "doing"] {
+            assert!(!for_request(&mut stops, 8, Some(event)));
+        }
+        assert!(!for_request(&mut stops, 8, Some("stopped")));
+        assert!(!for_request(&mut stops, 8, Some("done")));
+        assert!(for_request(&mut stops, 8, Some("stopped")));
+        assert!(for_request(&mut stops, 9, Some("working")));
+        assert!(for_request(&mut VecDeque::from([9]), 9, Some("gone")));
     }
 
     #[test]

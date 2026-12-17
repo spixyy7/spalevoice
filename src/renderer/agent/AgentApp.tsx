@@ -172,7 +172,7 @@ export const AgentApp: React.FC = () => {
   const q = phase === 'question' && p ? p.question : null;
   const busy = phase === 'thinking' || phase === 'working';
   const fresh = !!over && ends !== read;
-  const live = phase === 'listening' && !!p && !p.muted && (p.speaking || !p.talk);
+  const live = !!p?.mic && !p.muted && (p.speaking || (!p.talk && phase === 'listening'));
   const word = !p ? '' : phase !== 'listening' ? phase
     : p.muted ? 'muted'
     : live ? 'listening'
