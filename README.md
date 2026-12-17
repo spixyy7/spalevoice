@@ -192,6 +192,15 @@ or an API key. **Check** on the page says what is missing.
     renames or changes one, the bin removes it, and a click puts it in use. A server
     that is not on this computer needs an `https://` address, because pictures of the
     screen go there. A model that cannot look at pictures works badly here.
+- **ChatGPT speed** appears when ChatGPT runs through Codex. *Auto* follows
+  Codex, *Standard* requests regular processing, and *Fast* requests faster
+  processing on supported models. Fast may use more of your plan. Changing
+  speed keeps your model and thinking effort.
+- With ChatGPT and whole-screen control, short requests such as "open Brave"
+  and "scroll down" can run locally. SpaleVoice can also open YouTube, Google
+  and Gmail in a supported default browser when your app and action settings
+  allow it. A longer request such as "open YouTube and find a song" goes to
+  the selected model.
 - **Thinking effort**: how long the AI thinks, from *Low* to *Max*, or *Auto*. More
   helps with harder requests; it is slower and uses more of your plan or money. How
   far it goes depends on the AI and the model, and some have no such setting.

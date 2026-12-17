@@ -1,6 +1,6 @@
 {
   "name": "spalevoice",
-  "version": "1.21.2",
+  "version": "1.21.3",
   "description": "SpaleVoice: a global voice-dictation app for Windows. Press a hotkey, talk, and your words are typed into whatever field has focus, transcribed by a provider you choose with your own key, by your own server or by a model on your own computer. AI control (a test) does what you say in your apps.",
   "license": "MIT",
   "author": {

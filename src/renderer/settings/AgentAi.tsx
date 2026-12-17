@@ -317,6 +317,19 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
         )}
         {s.agentAi === 'other' && <OwnAis lang={lang} s={s} patch={patch} keys={keys} saveKey={saveKey} recheck={() => void run('check')} />}
       </Row>
+      {s.agentAi === 'chatgpt' && program && (
+        <Row label={t(lang, 'agent.speed.label')} desc={t(lang, 'agent.speed.desc')} stacked keywords="speed fast priority codex">
+          <Segmented<UserSettings['agentChatgptSpeed']>
+            value={s.agentChatgptSpeed ?? 'auto'}
+            options={[
+              { value: 'auto', label: t(lang, 'agent.effort.auto') },
+              { value: 'standard', label: t(lang, 'agent.speed.standard') },
+              { value: 'fast', label: t(lang, 'agent.speed.fast') },
+            ]}
+            onChange={(agentChatgptSpeed) => void patch({ agentChatgptSpeed })}
+          />
+        </Row>
+      )}
       {(s.agentAi !== 'other' || own) && (
         <Row
           label={t(lang, 'agent.effort.label')}

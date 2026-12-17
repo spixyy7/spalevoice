@@ -182,6 +182,7 @@ pub fn launch(app: &Found) -> Option<Found> {
 }
 
 pub use sys::bring_to_front;
+pub use sys::{default_browser, open_site};
 
 #[cfg(windows)]
 mod sys {
@@ -374,6 +375,38 @@ mod sys {
         }
     }
 
+    /// Ask Windows which browser handles HTTPS. Keep both the executable
+    /// and the product name so the host can apply the same lists as for apps.
+    pub fn default_browser() -> Option<Found> {
+        use windows::core::{w, PWSTR};
+        use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE};
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        let result = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, w!("https"), w!("open"),
+                Some(PWSTR(buf.as_mut_ptr())), &mut len,
+            )
+        };
+        if result.0 != 0 || len <= 1 || len as usize > buf.len() {
+            return None;
+        }
+        let path = String::from_utf16(&buf[..len as usize - 1]).ok()?;
+        let exe = stem(&path)?;
+        if !matches!(exe.to_lowercase().as_str(), "brave" | "chrome" | "msedge" | "firefox" | "vivaldi" | "opera") {
+            return None;
+        }
+        let names = vec![described(&path)?, exe.clone()];
+        Some(Found { names, exe: Some(exe), hwnd: None, id: None })
+    }
+
+    pub fn open_site(url: &'static str) -> bool {
+        let result = unsafe {
+            ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        result.0 as isize > 32
+    }
+
     /// In front, and restored when it was minimised. `false`: Windows kept
     /// another window there.
     pub fn bring_to_front(hwnd: isize) -> bool {
@@ -416,6 +449,12 @@ mod sys {
         None
     }
     pub fn launch(_: &str) {}
+    pub fn default_browser() -> Option<Found> {
+        None
+    }
+    pub fn open_site(_: &'static str) -> bool {
+        false
+    }
     pub fn bring_to_front(_: isize) -> bool {
         false
     }

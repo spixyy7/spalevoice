@@ -10,7 +10,6 @@ const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf
 // The renderer is built straight into src-tauri/dist, which tauri.conf.json
 // names as the frontend the host embeds.
 export default defineConfig({
-  configFile: false,
   plugins: [react()],
   envDir: false,
   define: { __SPALEVOICE_RELEASE__: JSON.stringify('spalevoice@' + version) },

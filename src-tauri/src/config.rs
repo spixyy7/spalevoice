@@ -155,6 +155,7 @@ pub fn default_settings() -> Value {
         "agentChatgptAccess": "plan",
         "agentChatgptModel": "",
         "agentChatgptEffort": "",
+        "agentChatgptSpeed": "auto",
         "agentOpenaiModel": "",
         "agentOpenaiEffort": "",
         "agentAis": [],
@@ -997,6 +998,7 @@ fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
         ("agentModel", &["haiku", "sonnet", "opus"], "sonnet"),
         ("agentEffort", &AI_EFFORTS, ""),
         ("agentChatgptEffort", &AI_EFFORTS, ""),
+        ("agentChatgptSpeed", &["auto", "standard", "fast"], "auto"),
         ("agentOpenaiEffort", &AI_EFFORTS, ""),
         // Anthropic does not let other apps offer a sign-in with a Claude plan, so
         // there is none: Claude Code as its user set it up, or a key. A "plan"
@@ -1693,7 +1695,7 @@ mod tests {
     fn every_choice_about_the_ai_is_there_after_a_restart() {
         let chosen = json!({
             "agentEnabled": true, "agentAi": "other", "agentModel": "opus", "agentEffort": "max",
-            "agentAccess": "key", "agentChatgptAccess": "cli", "agentChatgptModel": "gpt-x", "agentChatgptEffort": "low",
+            "agentAccess": "key", "agentChatgptAccess": "cli", "agentChatgptModel": "gpt-x", "agentChatgptEffort": "low", "agentChatgptSpeed": "fast",
             "agentOpenaiModel": "gpt-y", "agentOpenaiEffort": "high", "agentAiId": "b2",
             "agentAis": [
                 { "id": "a1", "name": "One", "maker": "gemini", "model": "g", "effort": "low", "address": "" },
@@ -2629,7 +2631,7 @@ mod profile_tests {
         assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
         assert_eq!(s["agentApps"], json!([]));
         let s = migrate(&json!({
-            "agentAccess": "free", "agentMemory": 1, "agentNotes": ["  a  ", 5, "", "a", "b"], "agentAiId": "gone",
+            "agentAccess": "free", "agentChatgptSpeed": "unknown", "agentMemory": 1, "agentNotes": ["  a  ", 5, "", "a", "b"], "agentAiId": "gone",
             "agentAis": [
                 { "id": "ab12", "name": " Home ", "maker": "ollama", "model": "qwen", "effort": "most" },
                 { "id": "ab12", "maker": "gemini" }, { "id": "../x", "maker": "gemini" }, { "id": "cd", "maker": "evil" }, 7,
@@ -2637,6 +2639,7 @@ mod profile_tests {
         }));
         assert_eq!(s["agentAccess"], json!("cli"));
         assert_eq!(s["agentMemory"], json!(false));
+        assert_eq!(s["agentChatgptSpeed"], "auto");
         assert_eq!(s["agentNotes"], json!(["a", "b"]));
         assert_eq!(s["agentAis"], json!([{ "id": "ab12", "name": "Home", "maker": "ollama", "model": "qwen", "effort": "", "address": "" }]));
         assert_eq!(s["agentAiId"], json!("ab12"));

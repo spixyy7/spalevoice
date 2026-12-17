@@ -451,6 +451,8 @@ export interface UserSettings {
   /** ChatGPT's model on the plan; '' leaves it to the plan. */
   agentChatgptModel: string;
   agentChatgptEffort: AgentEffort;
+  /** Only ChatGPT through Codex. Auto follows the user's Codex settings. */
+  agentChatgptSpeed: 'auto' | 'standard' | 'fast';
   /** And with a key. */
   agentOpenaiModel: string;
   agentOpenaiEffort: AgentEffort;

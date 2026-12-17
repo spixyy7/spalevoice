@@ -211,9 +211,14 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
     };
     let names = |k: &str| s.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
     let pick = pick_of(s);
+    let speed = match (pick.ai.as_str(), text(s, "agentChatgptSpeed")) {
+        ("chatgpt", v @ ("fast" | "standard")) => v,
+        _ => "",
+    };
     json!({
         "app": exe,
         "effort": pick.effort,
+        "speed": speed,
         // The whole screen, without the programs that are kept from it.
         "whole": text(s, "agentSight") == "screen",
         "never": names("agentBlockedApps"),
@@ -1346,8 +1351,42 @@ pub fn finish(app: &AppHandle) {
     plate(app);
 }
 
+/// Only a literal, complete request from the microphone can take this path.
+/// Neither a model response nor a page can supply a URL or extra arguments.
+fn site_request(s: &Value, said: &str) -> Option<(&'static str, &'static str)> {
+    if !enabled_in(s) || text(s, "agentAi") != "chatgpt" || !anywhere(s)
+        || text(s, "agentOther") != "always"
+        || ["agentPress", "agentType", "agentKeys"].iter().any(|k| s[*k] != true)
+    {
+        return None;
+    }
+    let words = said.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let name = ["open ", "go to ", "otvori ", "idi na ", "отвори ", "иди на "]
+        .iter().find_map(|start| words.strip_prefix(start))?.trim();
+    match name {
+        "youtube" | "you tube" | "youtube.com" | "jutjub" | "јутјуб" => Some(("YouTube", "https://www.youtube.com/")),
+        "google" | "google.com" | "gugl" | "гугл" => Some(("Google", "https://www.google.com/")),
+        "gmail" | "gmail.com" => Some(("Gmail", "https://mail.google.com/")),
+        _ => None,
+    }
+}
+
 fn submit(app: &AppHandle, st: &mut State, said: String) {
     crate::logline(&format!("[agent] a request of {} chars", said.chars().count()));
+    let s = crate::config::settings();
+    if let Some((name, url)) = site_request(&s, &said) {
+        if let Some(browser) = crate::agent_apps::default_browser() {
+            st.heard = said;
+            if let Err(why) = enterable(&s, &browser) {
+                st.settle("failed", "", why);
+            } else if crate::agent_apps::open_site(url) {
+                st.settle("done", name, "");
+            } else {
+                st.settle("failed", "", "error");
+            }
+            return;
+        }
+    }
     let sent = ensure(app, st).and_then(|()| {
         let target = st.target.clone();
         let Some(l) = st.live.as_mut() else { return Err("error") };
@@ -1843,6 +1882,28 @@ mod tests {
     }
 
     #[test]
+    fn sites_need_a_complete_request_and_screen_permissions() {
+        let s = json!({
+            "agentEnabled":true, "agentAi":"chatgpt", "agentSwitch":true, "agentHands":"screen",
+            "agentSight":"screen", "agentOther":"always", "agentPress":true, "agentKeys":true, "agentType":true
+        });
+        for said in ["Open YouTube.", "otvori jutjub", "Иди на YouTube!"] {
+            assert_eq!(site_request(&s, said), Some(("YouTube", "https://www.youtube.com/")));
+        }
+        for said in ["open YouTube and play", "don't open YouTube", "open youtube.com/abc", "open example.org", "otvori gmail pa pošalji"] {
+            assert_eq!(site_request(&s, said), None);
+        }
+        for key in ["agentEnabled", "agentPictures", "agentSwitch", "agentPress", "agentType", "agentKeys"] {
+            let mut limited = s.clone();
+            limited[key] = json!(false);
+            assert_eq!(site_request(&limited, "Open YouTube"), None);
+        }
+        let mut confirm = s;
+        confirm["agentOther"] = json!("ask");
+        assert_eq!(site_request(&confirm, "Open YouTube"), None);
+    }
+
+    #[test]
     fn every_ai_keeps_what_was_chosen_for_it() {
         let mut s = json!({
             "agentAi": "claude", "agentModel": "opus", "agentEffort": "max",
@@ -1863,9 +1924,14 @@ mod tests {
         assert_eq!(key_for(&pick_of(&s)), Ok(String::new()), "its own program needs no key from here");
         s["agentAi"] = json!("chatgpt");
         assert_eq!(said(&s), "chatgpt|gpt-x|low|plan|");
+        assert_eq!(setup_of(&s, "Mail")["speed"], "");
+        s["agentChatgptSpeed"] = json!("fast");
+        assert_eq!(setup_of(&s, "Mail")["speed"], "fast");
         s["agentChatgptAccess"] = json!("cli");
+        assert_eq!(setup_of(&s, "Mail")["speed"], "fast");
         assert_eq!(said(&s), "chatgpt|gpt-x|low|cli|");
         s["agentChatgptAccess"] = json!("key");
+        assert_eq!(setup_of(&s, "Mail")["speed"], "");
         assert_eq!(said(&s), format!("openai:{OPENAI_AT_FIRST}||high|key|"));
         s["agentAi"] = json!("other");
         assert_eq!(said(&s), "openai-compatible:m||medium|key|https://x/v1");
