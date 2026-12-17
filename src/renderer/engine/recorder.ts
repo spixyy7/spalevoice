@@ -107,7 +107,7 @@ const SILENCE_HANG_MS = 800;
 const SOFT_SEGMENT_MS = 12000;
 const SOFT_HANG_MS = 260;
 const MAX_SEGMENT_MS = 26000;
-const PREROLL_MS = 500;
+export const PREROLL_MS = 500;
 /** The absolute floor, in speech-band RMS. Sensitivity scales it, and the
  *  measured room noise can push the working threshold above it but never below.
  *  Lower than the old full-band number because rumble no longer counts. */

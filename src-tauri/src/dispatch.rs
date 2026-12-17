@@ -35,6 +35,13 @@ fn f(args: &[Value], i: usize) -> f64 {
     args.get(i).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
+/// When a piece of speech was spoken: the argument says how many milliseconds ago.
+fn spoken(args: &[Value], i: usize) -> std::time::Instant {
+    use std::time::{Duration, Instant};
+    let ago = Duration::from_millis(f(args, i).clamp(0.0, 600_000.0) as u64);
+    Instant::now().checked_sub(ago).unwrap_or_else(Instant::now)
+}
+
 pub fn dispatch(
     app: &AppHandle,
     window: &Window,
@@ -68,7 +75,7 @@ pub fn dispatch(
                 wav.len() * 3 / 4 / 1024,
                 s(args, 1)
             ));
-            transcribe(app, &wav, &s(args, 1))
+            transcribe(app, &wav, &s(args, 1), spoken(args, 2))
         }
 
         "injectText" => {
@@ -94,7 +101,7 @@ pub fn dispatch(
                 crate::logline("[cancel] dropped a late segment");
                 json!({ "ok": true })
             } else if crate::relay::for_agent() {
-                crate::agent::hear(app, &s(args, 0));
+                crate::agent::hear(app, &s(args, 0), spoken(args, 1));
                 json!({ "ok": true })
             } else {
                 let text = s(args, 0);
@@ -667,7 +674,7 @@ fn notify(body: &str) {
     let _ = body;
 }
 
-fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
+fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str, spoken: std::time::Instant) -> Value {
     let asked = if lang.is_empty() { crate::relay::dictation_lang() } else { lang.to_string() };
     let settings = crate::config::settings();
     let model = settings.get("model").and_then(Value::as_str).unwrap_or("").to_string();
@@ -714,7 +721,7 @@ fn transcribe(app: &AppHandle, wav_base64: &str, lang: &str) -> Value {
     let answer = crate::relay::for_agent()
         && use_lang == "en"
         && crate::transcribe::wav_seconds(&wav) <= 3.5
-        && crate::agent::asking();
+        && crate::agent::asking(spoken);
     let sent = if answer { crate::agent::after_question(&wav) } else { Vec::new() };
     let heard = recognise(app, &model, if answer { &sent } else { &wav }, &use_lang, &options);
     let (mut raw_text, mut usage) = match heard {

@@ -336,6 +336,7 @@ pub fn open_agent(app: &AppHandle) -> tauri::Result<()> {
         let _ = w.set_position(pos);
         let _ = w.set_size(size);
     }
+    no_title_bar(&w);
     cut(&w, &[]);
     Ok(())
 }
@@ -374,9 +375,46 @@ fn cut(w: &WebviewWindow, rects: &[[f64; 4]]) {
 #[cfg(not(windows))]
 fn cut(_: &WebviewWindow, _: &[[f64; 4]]) {}
 
+/// A window without decorations still has the style of one with a title bar,
+/// and when a window is cut to a shape, Windows draws that bar itself, the old
+/// way: it came up as a light strip behind the pill when the pill was clicked.
+/// Taking the style away does not last, since showing the window brings it back,
+/// so the messages that draw it are answered with nothing.
+#[cfg(windows)]
+fn no_title_bar(w: &WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCPAINT};
+    // Not in any header: the theme's own "draw the caption" and "draw the frame".
+    const WM_NCUAHDRAWCAPTION: u32 = 0xAE;
+    const WM_NCUAHDRAWFRAME: u32 = 0xAF;
+
+    unsafe extern "system" fn quiet(h: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        match msg {
+            WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => LRESULT(0),
+            WM_NCACTIVATE => LRESULT(1),
+            _ => unsafe { DefSubclassProc(h, msg, w, l) },
+        }
+    }
+
+    let window = w.clone();
+    // Only the thread a window belongs to may do this.
+    let _ = w.run_on_main_thread(move || {
+        if let Ok(hwnd) = window.hwnd() {
+            let _ = unsafe { SetWindowSubclass(HWND(hwnd.0 as *mut _), Some(quiet), 1, 0) };
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn no_title_bar(_: &WebviewWindow) {}
+
 pub fn close_agent(app: &AppHandle) {
     let _one = AGENT_WINDOW.lock().unwrap();
     if let Some(w) = app.get_webview_window(AGENT) {
+        // Out of sight first: its parts are taken down one after the other.
+        cut(&w, &[]);
+        let _ = w.hide();
         let _ = w.destroy();
     }
 }

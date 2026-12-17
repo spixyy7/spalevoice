@@ -43,7 +43,7 @@
 //! and the field names are the whole contract — get one wrong and the answer is
 //! a 400 whose body nobody can read.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use base64::Engine;
@@ -1246,14 +1246,59 @@ fn transcribe_on_server(
     let url = format!("{}/audio/transcriptions", server.base);
     let scope = server_scope(&server, key.as_deref());
     let connect = Some(Duration::from_millis(SERVER_CONNECT_TIMEOUT_MS));
+    let post = {
+        let (key, model, wav) = (key.clone(), server.model.clone(), wav.to_vec());
+        let (hint, prompt) = (hint.map(str::to_string), prompt.map(str::to_string));
+        Arc::new(move || post_openai(&url, key.as_deref(), &model, &wav, hint.as_deref(), prompt.as_deref(), connect))
+    };
+    let patience = PATIENCE + Duration::from_secs_f64(wav_seconds(wav));
     send_with_retries(
         &scope,
-        || post_openai(&url, key.as_deref(), &server.model, wav, hint, prompt, connect),
+        || first_reply(post.clone(), patience),
         |reply| server_error_message(reply, &secrets),
         |e| server_unreachable_message(e, &host, &secrets),
         server_worth_retrying,
         keep_cyrillic,
     )
+}
+
+/// How long a server of one's own may be silent, besides the length of what it
+/// was sent, before it is asked again.
+const PATIENCE: Duration = Duration::from_secs(4);
+
+/// The first reply to the same request, sent again while none comes, three
+/// times at most. A connection can die without either end hearing of it, and
+/// what was said then waited the whole minute behind it, with everything that
+/// was said after it. A server that is only slow answers the first request.
+fn first_reply<T: Send + 'static>(
+    send: Arc<impl Fn() -> Result<T, ureq::Error> + Send + Sync + 'static>,
+    patience: Duration,
+) -> Result<T, ureq::Error> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut waiting = 0;
+    for again in [false, true, true] {
+        if again {
+            crate::logline("[transcribe] no answer yet — asking once more");
+        }
+        let (send, tx) = (send.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(send());
+        });
+        waiting += 1;
+        match rx.recv_timeout(patience) {
+            Ok(Err(_)) if waiting > 1 => waiting -= 1,
+            Ok(reply) => return reply,
+            Err(_) => {}
+        }
+    }
+    loop {
+        // Each of them ends by itself at the latest after the minute.
+        let reply = rx.recv().unwrap_or(Err(ureq::Error::Timeout(ureq::Timeout::Global)));
+        waiting -= 1;
+        if reply.is_ok() || waiting == 0 {
+            return reply;
+        }
+    }
 }
 
 /// Whether asking the person's own server again could get a different answer.
@@ -1262,8 +1307,8 @@ fn transcribe_on_server(
 /// second try a moment later often gets through. One's own server fails for
 /// plainer reasons: nothing is listening at that address, or the machine is
 /// off, or it is still busy with the request it was just sent. None of those
-/// is different a second later — and a request sent again to a server that is
-/// only slow puts a second copy of the same work in front of it.
+/// is different a second later. A request that gets no answer at all is sent
+/// again by [`first_reply`].
 fn server_worth_retrying(e: &ureq::Error) -> bool {
     match e {
         ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::BadUri(_) => false,
@@ -1995,6 +2040,37 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_that_gets_no_answer_is_sent_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let patience = Duration::from_millis(60);
+        let server = |silent: usize, slow: u64| {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let send = Arc::new(move || {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(if n < silent { 2_000 } else { slow }));
+                if n < silent { Err(ureq::Error::Timeout(ureq::Timeout::Global)) } else { Ok(n) }
+            });
+            (send, asked)
+        };
+        let (send, asked) = server(0, 1);
+        assert_eq!((first_reply(send, patience).unwrap(), asked.load(Ordering::SeqCst)), (0, 1), "asked once when it answers");
+        let start = std::time::Instant::now();
+        let (send, _) = server(1, 1);
+        assert_eq!(first_reply(send, patience).unwrap(), 1);
+        assert!(start.elapsed() < Duration::from_secs(1), "the silent one is not waited for");
+        let (send, _) = server(0, 150);
+        assert_eq!(first_reply(send, patience).unwrap(), 0, "a slow one answers the first");
+        let (send, asked) = server(9, 1);
+        assert!(first_reply(send, patience).is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        let refused: Arc<dyn Fn() -> Result<(), ureq::Error> + Send + Sync> = Arc::new(|| Err(ureq::Error::HostNotFound));
+        let start = std::time::Instant::now();
+        assert!(first_reply(Arc::new(move || refused()), Duration::from_secs(9)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1), "an error is an answer");
+    }
 
 
     #[test]

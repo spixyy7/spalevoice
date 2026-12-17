@@ -559,11 +559,12 @@ export interface SpaleVoiceApi {
   // engine ⇄ main
   /** Engine renderer → main: the recorder pipeline is live. Dismisses the splash. */
   engineReady: () => void;
-  transcribe: (wavBase64: string, lang: DictationLang) => Promise<TranscribeResult>;
+  /** `age` is how long ago it was spoken, in ms. */
+  transcribe: (wavBase64: string, lang: DictationLang, age?: number) => Promise<TranscribeResult>;
   injectText: (text: string) => Promise<InjectResult>;
   /** Per-segment output: append to the session buffer; in insert mode this types
    *  it immediately (streaming, exactly like the old injectText path). */
-  outputSegment: (text: string) => Promise<InjectResult>;
+  outputSegment: (text: string, age?: number) => Promise<InjectResult>;
   /** Finalize the current dictation session (apply trailing space / Enter,
    *  clipboard, popup, notification) and reset the buffer. */
   dictationEnd: () => Promise<void>;

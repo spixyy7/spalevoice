@@ -178,14 +178,14 @@
 .ag-text:hover { background: color-mix(in srgb, var(--ag-ink) 14%, transparent); }
 
 .ag-bubble {
-  max-width: 360px;
-  max-height: 150px;
+  max-width: 300px;
+  max-height: 124px;
   overflow-y: auto;
-  padding: 10px 14px;
-  border-radius: 16px;
-  font-size: 15px;
+  padding: 7px 12px;
+  border-radius: 14px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 21px;
+  line-height: 18px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
@@ -194,6 +194,8 @@
 }
 @keyframes ag-drop { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
 .ag-bubble.out { opacity: 0; transform: translateY(-4px); }
+/* Two lines, and the rest for whoever moves the mouse over it. */
+.ag-short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* What was understood is quieter than what is answered. */
 .ag-bubble.ag-quiet { color: var(--ag-ink2); }
 .ag-next { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--ag-ink) 12%, transparent); }

@@ -19,11 +19,17 @@ function applyUrlTheme(): void {
   document.body.style.background = 'transparent';
 }
 
-/** How long a finished state stays up. Reading takes longer than noticing. In a
+/** How long a finished state stays up: two lines are read in that time. In a
  *  conversation it is the reply that leaves, and the pill stays. */
 const STAYS_MS: Partial<Record<AgentPlate['phase'], number>> = {
-  done: 14000, failed: 12000, note: 8000, stopped: 1800,
+  done: 5000, failed: 6000, note: 6000, stopped: 1800,
 };
+/** After the mouse last moved over it. One that only rests where the pill came
+ *  up is not somebody reading, and must not keep it there. */
+const READING_MS = 2500;
+
+/** What is being said is known by its last words. */
+const tail = (said: string) => (said.length > 90 ? `…${said.slice(said.indexOf(' ', said.length - 84))}` : said);
 
 const WHY_CODES = [
   'time', 'app', 'client', 'brain', 'ai', 'missing', 'no-claude', 'no-app', 'blocked', 'unlisted',
@@ -106,7 +112,8 @@ export const AgentApp: React.FC = () => {
   const [copied, setCopied] = useState(-1);
   const [noticed, setNoticed] = useState(-1);
   const [read, setRead] = useState(-1);
-  const hover = useRef(false);
+  const moved = useRef(0);
+  const [whole, setWhole] = useState(-1); // the reply that is shown to its end
   const mark = useRef<HTMLSpanElement>(null);
   const pill = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -148,7 +155,7 @@ export const AgentApp: React.FC = () => {
     const seen = setTimeout(() => setNoticed(ends), 1600);
     let left = ms;
     const timer = setInterval(() => {
-      if (hover.current) return; // not while somebody is reading it
+      if (Date.now() - moved.current < READING_MS) return;
       left -= 200;
       if (left > 0) return;
       clearInterval(timer);
@@ -173,9 +180,9 @@ export const AgentApp: React.FC = () => {
     : '';
   const heard = busy || phase === 'listening' ? p?.heard : '';
   const said = {
-    heard: heard || '',
+    heard: tail(heard || ''),
     next: q ? (q.say ? t(lang, q.always ? 'agent.plate.say.always' : 'agent.plate.say', { yes: q.say[0], no: q.say[1], always: q.say[2] ?? '' }) : '')
-      : busy && p?.next ? t(lang, 'agent.plate.next', { text: p.next }) : '',
+      : busy && p?.next ? t(lang, 'agent.plate.next', { text: tail(p.next) }) : '',
     reply: q ? noteIn(q.what)?.note ?? '' : !heard && fresh && !busy ? ending || '' : '',
   };
   const under = !!(said.heard || said.next || said.reply);
@@ -240,8 +247,7 @@ export const AgentApp: React.FC = () => {
   return (
     <div
       className={`ag-stage${shown ? ' in' : ''}`}
-      onMouseEnter={() => { hover.current = true; }}
-      onMouseLeave={() => { hover.current = false; }}
+      onMouseMove={(e) => { if (e.movementX || e.movementY) moved.current = Date.now(); }}
     >
       <div className={`ag-pill ag-${word}${q ? ' ag-question' : ''}${live ? ' ag-live' : ''}`} ref={pill} role="status">
         <div className="ag-inner" ref={inner}>
@@ -290,8 +296,14 @@ export const AgentApp: React.FC = () => {
         )}
       </div>
       {(under || !gone) && (
-        <div className={`ag-bubble${bubbleText.reply ? '' : ' ag-quiet'}${under ? '' : ' out'}`} key={q ? q.id : bubbleText.reply ? `r${ends}` : 'heard'} ref={bubble}>
-          {bubbleText.reply || bubbleText.heard}
+        <div
+          className={`ag-bubble${bubbleText.reply ? '' : ' ag-quiet'}${under ? '' : ' out'}`}
+          key={q ? q.id : bubbleText.reply ? `r${ends}` : 'heard'}
+          ref={bubble}
+          onMouseMove={(e) => { if (!q && (e.movementX || e.movementY)) setWhole(ends); }}
+        >
+          {/* A note that is asked about is read before it is answered, so all of it is there. */}
+          <div className={q || whole === ends ? '' : 'ag-short'}>{bubbleText.reply || bubbleText.heard}</div>
           {bubbleText.next && <div className={bubbleText.reply || bubbleText.heard ? `ag-next${q ? ' ag-say' : ''}` : ''}>{bubbleText.next}</div>}
         </div>
       )}

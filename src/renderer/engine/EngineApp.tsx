@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MicRecorder, canRemovePcSound, encodeWavBase64 } from './recorder';
+import { MicRecorder, PREROLL_MS, canRemovePcSound, encodeWavBase64 } from './recorder';
 import voiceModelUrl from './silero-vad.bin?url';
 import { playCue, setCueVolume, setCuePack } from '../audio/cues';
 import type {
@@ -267,6 +267,10 @@ export const EngineApp: React.FC = () => {
 
   function enqueueSegment(session: DictationSession, samples: Float32Array): void {
     if (!canContinue(session) || !session.recording) return;
+    // When it was spoken. It can wait in line behind a slow one, and "allow"
+    // must not answer a question that came up after it was said.
+    const spoken = performance.now() - samples.length / 16 + PREROLL_MS;
+    const age = () => Math.max(0, performance.now() - spoken);
     session.transcriptions = session.transcriptions.then(async () => {
       // Guard at dequeue, then again after the provider settles. A timeout does
       // not grant an old job permission to enter the next session's queues.
@@ -274,12 +278,12 @@ export const EngineApp: React.FC = () => {
       let wav: string;
       try { wav = encodeWavBase64(samples); } catch { return; }
       try {
-        const res = await window.spaleVoice.transcribe(wav, langRef.current);
+        const res = await window.spaleVoice.transcribe(wav, langRef.current, age());
         if (!canContinue(session)) return;
         if (res?.error) {
           fault(session, res.error);
         } else if (res?.text) {
-          enqueueInjection(session, res.text + ' ');
+          enqueueInjection(session, res.text + ' ', age);
           if (session.recording) pushState({ state: 'recording' });
         }
       } catch (err) {
@@ -288,14 +292,14 @@ export const EngineApp: React.FC = () => {
     });
   }
 
-  function enqueueInjection(session: DictationSession, text: string): void {
+  function enqueueInjection(session: DictationSession, text: string, age: () => number): void {
     if (!text.trim() || !canContinue(session)) return;
     session.outputs = session.outputs.then(async () => {
       if (!canContinue(session)) return;
       try {
         // This guard prevents NEW calls from stale jobs. It cannot retract an
         // OS operation that an earlier outputSegment call already submitted.
-        const r = await window.spaleVoice.outputSegment(text);
+        const r = await window.spaleVoice.outputSegment(text, age());
         if (!canContinue(session)) return;
         if (r?.ok) session.anyInjected = true;
         else fault(session, r?.error || 'injection failed');

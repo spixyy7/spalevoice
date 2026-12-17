@@ -353,6 +353,13 @@ struct Question {
     asked: Instant,
 }
 
+impl Question {
+    /// Was it there to be read when this was spoken?
+    fn read_by(&self, spoken: Instant) -> bool {
+        spoken.checked_duration_since(self.asked).is_some_and(|d| d >= READ_FIRST)
+    }
+}
+
 /// What the person says to a question.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reply {
@@ -414,16 +421,49 @@ const QUESTION: &[u8] = include_bytes!("../assets/allow-or-decline.wav");
 
 /// How "allow" and "decline" come back after the question. Nothing that is a
 /// word of its own is an allow: people greet each other while it waits.
-const LIKE_ALLOW: [&str; 5] = ["allowed", "aloud", "a loud", "alow", "allow please"];
-const LIKE_ALWAYS: [&str; 6] =
-    ["always allowed", "always aloud", "always a loud", "always alow", "all ways allow", "always allow please"];
-const LIKE_DECLINE: [&str; 9] =
-    ["declines", "declaim", "the line", "decline please", "recline", "incline", "digline", "de klein", "dekline"];
+const LIKE: [(&str, &str); 14] = [
+    ("allowed", "allow"), ("aloud", "allow"), ("a loud", "allow"), ("alow", "allow"),
+    ("all ways", "always"),
+    ("declines", "decline"), ("declined", "decline"), ("declaim", "decline"), ("the line", "decline"),
+    ("recline", "decline"), ("incline", "decline"), ("digline", "decline"), ("de klein", "decline"), ("dekline", "decline"),
+];
 
-/// Is the next short thing that is said most likely the answer to a question?
-pub fn asking() -> bool {
+/// Was this piece of speech, short as it is, most likely the answer to a question?
+pub fn asking(spoken: Instant) -> bool {
     let st = state().lock().unwrap();
-    st.talk && st.open && !st.questions.is_empty() && st.said.is_empty()
+    st.talk && st.open && st.questions.front().is_some_and(|q| q.read_by(spoken))
+}
+
+/// The answer in what was said, when nothing but an answer was said. People say
+/// it more than once, and with a word around it: "always allow, allow".
+fn reply_in(bare: &str) -> Option<Reply> {
+    let is = |list: &[&str]| list.contains(&bare);
+    if is(&ALWAYS_WORDS) {
+        return Some(Reply::Always);
+    } else if is(&ALLOW_WORDS) {
+        return Some(Reply::Yes);
+    } else if is(&NO_WORDS) {
+        return Some(Reply::No);
+    }
+    let (mut yes, mut always, mut no) = (false, false, false);
+    for word in bare.split(' ') {
+        match word {
+            "allow" | "allowed" | "dozvoli" | "dozvoljavam" | "дозволи" | "дозвољавам" => yes = true,
+            "always" | "uvek" | "uvijek" | "увек" => always = true,
+            "decline" | "declined" | "deny" | "refuse" | "no" | "not" | "dont" | "never" | "ne" | "nemoj" | "odbij"
+            | "odbijam" | "не" | "немој" | "одбиј" | "одбијам" => no = true,
+            "i" | "it" | "this" | "that" | "do" | "yes" | "yeah" | "ok" | "okay" | "please" | "just" | "da" | "to" | "ovo"
+            | "molim" | "te" | "да" | "ово" | "то" => {}
+            _ => return None,
+        }
+    }
+    // Whoever says both is not sure, and what is not done can still be done.
+    match (no, yes, always) {
+        (true, ..) => Some(Reply::No),
+        (_, true, true) => Some(Reply::Always),
+        (_, true, false) => Some(Reply::Yes),
+        _ => None,
+    }
 }
 
 pub fn after_question(wav: &[u8]) -> Vec<u8> {
@@ -446,17 +486,21 @@ pub fn spoken_answer(heard: &str) -> String {
         return heard.to_string();
     }
     let rest = words[3..].join(" ");
-    match bare(&rest).as_str() {
-        said if LIKE_ALLOW.contains(&said) => "Allow".into(),
-        said if LIKE_ALWAYS.contains(&said) => "Always allow".into(),
-        said if LIKE_DECLINE.contains(&said) => "Decline".into(),
-        _ => rest,
+    let mut said = format!(" {} ", bare(&rest));
+    for (like, word) in LIKE.iter().chain(&LIKE) {
+        said = said.replace(&format!(" {like} "), &format!(" {word} "));
+    }
+    match reply_in(said.trim()) {
+        Some(Reply::Yes) => "Allow".into(),
+        Some(Reply::Always) => "Always allow".into(),
+        Some(Reply::No) => "Decline".into(),
+        None => rest,
     }
 }
 
-/// An answer that comes sooner than this was said before the question could be
-/// read, so it was meant for something else.
-const READ_FIRST: Duration = Duration::from_secs(2);
+/// What was spoken sooner after the question than this was said before it could
+/// be read, so it was meant for something else.
+const READ_FIRST: Duration = Duration::from_millis(600);
 
 /// A conversation nobody says anything in ends by itself: a microphone must
 /// not stay open because it was forgotten.
@@ -571,7 +615,7 @@ impl State {
     }
 
     /// One recognised piece of speech.
-    fn hear(&mut self, words: &str) -> Heard {
+    fn hear(&mut self, words: &str, spoken: Instant) -> Heard {
         let words = words.trim();
         if words.is_empty() || !self.open {
             return Heard::Nothing;
@@ -592,18 +636,8 @@ impl State {
                 return if self.busy { Heard::Stop } else { Heard::Nothing };
             }
             if let Some(q) = self.questions.front() {
-                let reply = if is(&ALWAYS_WORDS) {
-                    Some(Reply::Always)
-                } else if is(&ALLOW_WORDS) {
-                    Some(Reply::Yes)
-                } else if is(&NO_WORDS) {
-                    Some(Reply::No)
-                } else {
-                    None
-                };
-                if let Some(reply) = reply {
-                    let read = q.asked.elapsed() >= READ_FIRST;
-                    return if read { Heard::Answer(q.id.clone(), reply) } else { Heard::Nothing };
+                if let Some(reply) = reply_in(&bare) {
+                    return if q.read_by(spoken) { Heard::Answer(q.id.clone(), reply) } else { Heard::Nothing };
                 }
             }
         }
@@ -1161,8 +1195,8 @@ pub fn speaking(app: &AppHandle) {
 }
 
 /// One recognised piece of speech.
-pub fn hear(app: &AppHandle, words: &str) {
-    let heard = state().lock().unwrap().hear(words);
+pub fn hear(app: &AppHandle, words: &str, spoken: Instant) {
+    let heard = state().lock().unwrap().hear(words, spoken);
     match heard {
         Heard::Nothing => {}
         Heard::Words => {
@@ -1850,9 +1884,11 @@ mod tests {
     #[test]
     fn the_question_put_in_front_is_taken_out_again() {
         for (heard, said) in [
-            ("Allow or decline. Allow.", "Allow."),
+            ("Allow or decline. Allow.", "Allow"),
             ("Allow or decline? Aloud.", "Allow"),
-            ("Allow or decline. Always allow.", "Always allow."),
+            ("Allow or decline. Always allow.", "Always allow"),
+            ("Allow or decline. Always allow. Always aloud, aloud.", "Always allow"),
+            ("Allow or decline. I decline the line.", "Decline"),
             ("Allow or decline? Always aloud.", "Always allow"),
             ("Allow or decline. The line.", "Decline"),
             ("Allow, or decline? Open the calculator.", "Open the calculator."),
@@ -1871,6 +1907,29 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, wav.len() - 44);
         assert!(crate::transcribe::wav_seconds(&wav) > 1.5);
         assert_eq!((&QUESTION[..4], &QUESTION[36..40]), (&b"RIFF"[..], &b"data"[..]));
+    }
+
+    #[test]
+    fn an_answer_can_be_said_twice_and_with_a_word_around_it() {
+        for (said, reply) in [
+            ("allow", Some(Reply::Yes)),
+            ("yes please allow it", Some(Reply::Yes)),
+            ("allow allow allow", Some(Reply::Yes)),
+            ("always allow allow", Some(Reply::Always)),
+            ("allow always allow", Some(Reply::Always)),
+            ("uvek dozvoli to", Some(Reply::Always)),
+            ("no no decline", Some(Reply::No)),
+            ("i do not allow that", Some(Reply::No)),
+            ("dont always allow it", Some(Reply::No)),
+            ("allow no decline", Some(Reply::No)),
+            ("yes", None),
+            ("do that", None),
+            ("allow me to explain", None),
+            ("always open it in the browser", None),
+            ("", None),
+        ] {
+            assert_eq!(reply_in(said), reply, "{said}");
+        }
     }
 
     #[test]
@@ -1962,16 +2021,16 @@ mod tests {
     #[test]
     fn a_conversation_goes_from_one_request_to_the_next() {
         let mut st = conversation();
-        assert_eq!(st.hear("Open the calculator"), Heard::Words);
+        assert_eq!(st.hear("Open the calculator", Instant::now()), Heard::Words);
         assert_eq!(st.next(), None, "the person has not paused yet");
         st.ready = true;
-        assert_eq!(st.hear("and add two and two. "), Heard::Words);
+        assert_eq!(st.hear("and add two and two. ", Instant::now()), Heard::Words);
         assert_eq!(st.next(), None, "they went on speaking");
         st.ready = true;
         assert_eq!(st.next().as_deref(), Some("Open the calculator and add two and two."));
         (st.busy, st.phase) = (true, "thinking");
         // What is said meanwhile waits for its turn.
-        assert_eq!(st.hear("Now times three"), Heard::Words);
+        assert_eq!(st.hear("Now times three", Instant::now()), Heard::Words);
         st.ready = true;
         assert_eq!(st.next(), None);
         st.take(&json!({ "event": "done", "text": "Four." }));
@@ -1988,21 +2047,24 @@ mod tests {
     #[test]
     fn stop_allow_and_no_are_words_of_their_own_only_in_a_conversation() {
         let mut st = conversation();
-        st.hear("delete the");
-        assert_eq!(st.hear("Stop."), Heard::Nothing);
+        st.hear("delete the", Instant::now());
+        assert_eq!(st.hear("Stop.", Instant::now()), Heard::Nothing);
         assert!(st.said.is_empty(), "taken back");
         st.busy = true;
-        assert_eq!(st.hear("Stani!"), Heard::Stop);
-        assert_eq!(st.hear("stop the music"), Heard::Words);
-        assert_eq!(st.hear("Stop listening."), Heard::End);
+        assert_eq!(st.hear("Stani!", Instant::now()), Heard::Stop);
+        assert_eq!(st.hear("stop the music", Instant::now()), Heard::Words);
+        assert_eq!(st.hear("Stop listening.", Instant::now()), Heard::End);
         st.take(&json!({ "event": "question", "id": "k1", "what": "press button" }));
-        assert_eq!(st.hear("Allow"), Heard::Nothing, "nobody can have read it yet");
-        st.questions[0].asked = Instant::now() - READ_FIRST;
-        assert_eq!(st.hear("Yes."), Heard::Words);
-        assert_eq!(st.hear("Allow."), Heard::Answer("k1".into(), Reply::Yes));
-        assert_eq!(st.hear("Always allow."), Heard::Answer("k1".into(), Reply::Always));
-        assert_eq!(st.hear("Uvek dozvoli!"), Heard::Answer("k1".into(), Reply::Always));
-        assert_eq!(st.hear("Ne"), Heard::Answer("k1".into(), Reply::No));
+        assert_eq!(st.hear("Allow", Instant::now()), Heard::Nothing, "nobody can have read it yet");
+        st.questions[0].asked = Instant::now() - 2 * READ_FIRST;
+        let before = Instant::now() - 3 * READ_FIRST;
+        assert_eq!(st.hear("Allow.", before), Heard::Nothing, "said to the question before this one");
+        assert_eq!(st.hear("Yes.", Instant::now()), Heard::Words);
+        assert_eq!(st.hear("Allow.", Instant::now()), Heard::Answer("k1".into(), Reply::Yes));
+        assert_eq!(st.hear("Always allow.", Instant::now()), Heard::Answer("k1".into(), Reply::Always));
+        assert_eq!(st.hear("Uvek dozvoli!", Instant::now()), Heard::Answer("k1".into(), Reply::Always));
+        assert_eq!(st.hear("Ne", Instant::now()), Heard::Answer("k1".into(), Reply::No));
+        assert!(!st.said.is_empty(), "words said before it do not matter");
         assert_eq!(st.plate()["question"]["always"], json!(false), "it did not say what it is about");
         assert_eq!(always_patch(&["send".into(), "pay".into(), "fly".into()]), json!({ "agentSend": "always", "agentPay": "always" }));
         assert_eq!(always_patch(&[GOING.into()]), json!({ "agentSwitchAsk": false }));
@@ -2010,9 +2072,9 @@ mod tests {
         st.take(&json!({ "event": "question", "id": "k2", "what": "press button", "about": ["send"] }));
         assert_eq!(st.plate()["question"]["always"], json!(true));
         let mut once = State { phase: "listening", open: true, ..State::default() };
-        assert_eq!(once.hear("stop"), Heard::Words);
+        assert_eq!(once.hear("stop", Instant::now()), Heard::Words);
         once.hang_up();
-        assert_eq!(once.hear("the rest of what was thrown away"), Heard::Nothing);
+        assert_eq!(once.hear("the rest of what was thrown away", Instant::now()), Heard::Nothing);
         assert!(once.said.is_empty());
     }
 

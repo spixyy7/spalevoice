@@ -147,7 +147,8 @@ an app, say what you want done, and press it again. An AI does it in that app, o
 goes to the one you name, and answers in a sentence. A pill at the top middle of
 the screen shows what is going on: listening, thinking, working, a question with
 **Decline**, **Always allow** and **Allow** and the seconds left to answer (silence is a
-no), and the reply. Its square stops everything, and so does **Esc** pressed twice.
+no), and the first two lines of the reply for five seconds; move the mouse over it to
+read all of it. Its square stops everything, and so does **Esc** pressed twice.
 
 With **Keep listening** on you press the shortcut once and just talk:
 
@@ -159,8 +160,8 @@ With **Keep listening** on you press the shortcut once and just talk:
   minutes. A dictation takes the microphone over and ends it too.
 - A question can be answered out loud: "allow", "always allow" or "decline" ("dozvoli",
   "uvek dozvoli" and "odbij" where Serbian is recognised, "允许", "始终允许" and "不允许"
-  in Chinese). A plain "yes" or a greeting is not an allow. An answer in the first two seconds is not taken:
-  it was said before the question could be read.
+  in Chinese). A plain "yes" or a greeting is not an allow, and whoever says both gets a
+  no. What was spoken before the question could be read is not taken as an answer.
 - The letter on the pill lights up while you are being heard.
 
 Whenever it listens, the microphone on the pill mutes it, and so does
@@ -330,7 +331,8 @@ ours. What it sends, it sends only to the places below.
   Claude Code or Codex whether it is signed in, or the AI's maker whether your key
   works; the list of models comes from the same place. A short answer to a question
   is sent to be recognised with a recording of the question in front of it, which
-  is how "allow" is told apart from "hello".
+  is how "allow" is told apart from "hello". When a server of your own does not
+  answer, the same recording is sent to it again, three times at most.
 - **Check for updates**, when you press it: asks GitHub which release of SpaleVoice is
   the newest, and downloads it from there if you press again.
 - The search for models already on your computer only reads your drives. Nothing

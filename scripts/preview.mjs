@@ -197,7 +197,7 @@ const MOCK = `
       speaking: !!qs.get('speaking'), after: phase === 'listening' ? over : '', ends: over ? 1 : 0,
       heard: phase === 'note' ? '' : phase === 'listening' ? (qs.get('speaking') ? 'and send it to' : '') : said,
       next: qs.get('next') || '',
-      text: over === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
+      text: over === 'done' ? qs.get('text') || 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
       why: over === 'note' ? 'blocked' : over === 'failed' ? (qs.get('why') || 'time') : '',
       question: phase === 'question' ? { id: 'q1', what: qs.get('what') || 'press button "Send"', seconds: 60, always: !qs.get('what'), ...(talk ? { say: ['allow', 'decline', 'always allow'] } : {}) } : null,
     };
