@@ -1,7 +1,7 @@
 {
   "name": "spalevoice",
-  "version": "1.20.0",
-  "description": "SpaleVoice: a global voice-dictation app for Windows. Press a hotkey, talk, and your words are typed into whatever field has focus, transcribed by a provider you choose with your own key or by a Whisper model on your own computer.",
+  "version": "1.21.0",
+  "description": "SpaleVoice: a global voice-dictation app for Windows. Press a hotkey, talk, and your words are typed into whatever field has focus, transcribed by a provider you choose with your own key, by your own server or by a model on your own computer. AI control (a test) does what you say in your apps.",
   "license": "MIT",
   "author": {
     "name": "spixyy7"
@@ -10,7 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "npm run build:renderer && npm run build:shell",
     "build:renderer": "vite build --config vite.renderer.config.ts",
-    "build:shell": "cd src-tauri && cargo tauri build -- --locked",
+    "build:shell": "node scripts/get-freefall.mjs && cd src-tauri && cargo tauri build -- --locked",
     "start": "npm run build:renderer && cd src-tauri && cargo run --release",
     "typecheck": "tsc --noEmit",
     "test": "node --test scripts/test-*.mjs",

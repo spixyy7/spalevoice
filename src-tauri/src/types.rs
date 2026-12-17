@@ -633,6 +633,9 @@ pub struct UserSettings {
     /// How much energy it takes to open a segment. Raise it in a noisy room,
     /// lower it for a quiet voice or a far-away mic.
     pub mic_sensitivity: MicSensitivity,
+    /// Take what this computer plays out of the microphone, where the browser
+    /// engine can.
+    pub remove_pc_sound: bool,
 
     // ── Floating cloud ──
     pub cloud_enabled: bool,
@@ -774,6 +777,7 @@ impl Default for UserSettings {
             context_carryover: true,
             noise_suppression: NoiseSuppression::Off,
             mic_sensitivity: MicSensitivity::Medium,
+            remove_pc_sound: true,
             // Floating cloud
             cloud_enabled: true,
             cloud_always_on_top: true,
@@ -889,6 +893,7 @@ impl<'de> Deserialize<'de> for UserSettings {
         take(&mut raw, "contextCarryover", &mut s.context_carryover);
         take(&mut raw, "noiseSuppression", &mut s.noise_suppression);
         take(&mut raw, "micSensitivity", &mut s.mic_sensitivity);
+        take(&mut raw, "removePcSound", &mut s.remove_pc_sound);
 
         take(&mut raw, "cloudEnabled", &mut s.cloud_enabled);
         take(&mut raw, "cloudAlwaysOnTop", &mut s.cloud_always_on_top);
@@ -1018,6 +1023,7 @@ mod tests {
             "\"contextCarryover\"",
             "\"noiseSuppression\"",
             "\"micSensitivity\"",
+            "\"removePcSound\"",
             "\"cloudAlwaysOnTop\"",
             "\"cloudDisplayKey\"",
             "\"outputMode\"",
@@ -1072,6 +1078,7 @@ mod tests {
       "contextCarryover": false,
       "noiseSuppression": "strong",
       "micSensitivity": "high",
+      "removePcSound": false,
       "cloudEnabled": false,
       "cloudAlwaysOnTop": false,
       "cloudAutoHide": true,

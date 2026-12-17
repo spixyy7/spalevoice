@@ -37,7 +37,10 @@ const CHECK_CODES = [
   'no-codex', 'codex-signed-out', 'codex-api-key', 'codex-unknown', 'no-key', 'bad-key', 'bad-ai', 'no-ai', 'no-model',
   'unreachable', 'bad-address', 'open-address',
 ];
-const inWords = (lang: UiLang, why?: string) => t(lang, `agent.check.${why && CHECK_CODES.includes(why) ? why : 'failed'}`);
+/** Those that tell the person to sign in, which is done elsewhere for a program used as it is. */
+const SIGNED_OUT = ['claude-signed-out', 'codex-signed-out', 'codex-api-key'];
+const inWords = (lang: UiLang, why: string | undefined, cli: boolean) =>
+  t(lang, `agent.check.${cli && why && SIGNED_OUT.includes(why) ? 'cli.' : ''}${why && CHECK_CODES.includes(why) ? why : 'failed'}`);
 
 /** A line of text that is saved when the person is done with it. */
 export const Field: React.FC<{
@@ -115,11 +118,13 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
   const [draft, setDraft] = useState('');
   const [check, setCheck] = useState<AgentCheck | null>(null);
   const [busy, setBusy] = useState<'' | 'check' | 'sign'>('');
+  const [last, setLast] = useState<'check' | 'sign'>('check'); // which button the answer belongs to
   const asked = useRef(0);
 
   const own = s.agentAis.find((a) => a.id === s.agentAiId);
   const access = s.agentAi === 'claude' ? s.agentAccess : s.agentAi === 'chatgpt' ? s.agentChatgptAccess : 'key';
   const plan = access === 'plan';
+  const program = access !== 'key'; // Claude Code or Codex does it, and not a key of one's own
   const who = s.agentAi === 'other' ? s.agentAiId : s.agentAi;
 
   const loadKeys = useCallback(async () => {
@@ -130,6 +135,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
   const run = async (what: 'check' | 'sign') => {
     const mine = ++asked.current;
     setBusy(what);
+    setLast(what);
     setCheck(null);
     let r: AgentCheck;
     try { r = what === 'sign' ? await window.spaleVoice.agentSignIn(s.agentAi) : await window.spaleVoice.agentCheck(); }
@@ -142,7 +148,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
   // An answer about one AI says nothing about another. While the feature is on
   // the new one is asked by itself; while it is off nothing of it runs.
   const about = [s.agentAi, access, who, s.agentCommand, s.agentAi === 'other' ? `${own?.maker} ${own?.model} ${own?.address}` : '',
-    s.agentAi === 'chatgpt' && !plan ? s.agentOpenaiModel : ''].join('|');
+    s.agentAi === 'chatgpt' && !program ? s.agentOpenaiModel : ''].join('|');
   const before = useRef(about);
   const was = useRef(s.agentEnabled);
   useEffect(() => {
@@ -157,6 +163,12 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [about, s.agentEnabled]);
 
+  // Who is signed in already is told so, instead of being asked to sign in.
+  useEffect(() => {
+    if (s.agentEnabled && plan) void run('check');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const saveKey = async (id: string, key: string) => {
     await window.spaleVoice.setAgentKey(id, key);
     setDraft('');
@@ -166,7 +178,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
   // ── ChatGPT's models: those of the plan, or those of the key ──
   const hasKey = keys.includes(who);
   const [list, setList] = useState<{ of: string; got: AgentModels | null }>({ of: '', got: null });
-  const listOf = s.agentAi === 'chatgpt' ? (plan ? 'plan' : hasKey ? 'key' : '') : '';
+  const listOf = s.agentAi === 'chatgpt' ? (program ? 'plan' : hasKey ? 'key' : '') : '';
   useEffect(() => {
     if (!listOf) return undefined;
     let live = true;
@@ -182,29 +194,39 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
 
   const efforts: AgentEffort[] = s.agentAi === 'claude' ? EFFORTS
     : s.agentAi === 'other' ? upTo(own ? makerOf(own.maker).levels : 0)
-    : plan && chosen?.efforts?.length ? EFFORTS.filter((e) => !e || chosen.efforts!.includes(e))
+    : program && chosen?.efforts?.length ? EFFORTS.filter((e) => !e || chosen.efforts!.includes(e))
     : EFFORTS.slice(0, 5);
   const set: AgentEffort = s.agentAi === 'claude' ? s.agentEffort : s.agentAi === 'other' ? own?.effort ?? ''
-    : plan ? s.agentChatgptEffort : s.agentOpenaiEffort;
+    : program ? s.agentChatgptEffort : s.agentOpenaiEffort;
   // A model that does not go as far gets its furthest.
   const effort = efforts.includes(set) ? set : efforts[efforts.length - 1] ?? '';
   const setEffort = (v: AgentEffort) => void patch(
     s.agentAi === 'claude' ? { agentEffort: v }
       : s.agentAi === 'other' ? { agentAis: s.agentAis.map((a) => (a.id === own?.id ? { ...a, effort: v } : a)) }
-      : plan ? { agentChatgptEffort: v } : { agentOpenaiEffort: v },
+      : program ? { agentChatgptEffort: v } : { agentOpenaiEffort: v },
   );
 
-  const said = !check ? '' : !check.ok ? inWords(lang, check.why)
-    : t(lang, `agent.check.ok.${plan ? s.agentAi : 'key'}`);
+  const said = !check ? '' : !check.ok ? inWords(lang, check.why, access === 'cli')
+    : t(lang, `agent.check.ok.${program ? s.agentAi : 'key'}`);
+  const answer = (of: 'check' | 'sign') => (
+    <>
+      {busy === of && <span className="sv-check-line" role="status">{t(lang, of === 'sign' ? 'agent.sign.busy' : 'agent.check.busy')}</span>}
+      {said && last === of && (
+        <span className={`sv-check-line${check?.ok ? '' : ' fault'}`} role="status">
+          {check?.ok ? <Check size={13} /> : <AlertTriangle size={13} />} {said}
+        </span>
+      )}
+    </>
+  );
   const wherefound = !!s.agentCommand || check?.why === 'missing' || check?.why === 'old';
 
   return (
     <Section label={t(lang, 'agent.ai.label')} keywords={t(lang, 'agent.keywords')}>
       <Row
         label={t(lang, 'agent.ai.which')}
-        desc={t(lang, `agent.ai.desc.${s.agentAi}${s.agentAi === 'other' ? '' : plan ? '' : '.key'}`)}
+        desc={t(lang, `agent.ai.desc.${s.agentAi}${s.agentAi === 'other' || plan ? '' : `.${access}`}`)}
         stacked
-        keywords="claude chatgpt codex gemini ollama openrouter anthropic openai model sonnet opus haiku api key sign in plan"
+        keywords="claude chatgpt codex gemini ollama openrouter anthropic openai model sonnet opus haiku api key sign in plan cli"
       >
         <Segmented
           value={s.agentAi}
@@ -222,13 +244,26 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
                 compact
                 value={access}
                 options={[
+                  { value: 'cli', label: 'CLI' },
                   { value: 'plan', label: t(lang, 'agent.access.plan') },
                   { value: 'key', label: t(lang, 'agent.access.key') },
                 ]}
                 onChange={(v) => void patch(s.agentAi === 'claude' ? { agentAccess: v } : { agentChatgptAccess: v })}
               />
             </Line>
-            {!plan && (
+            {plan && (
+              <Line label={t(lang, 'agent.account')}>
+                {check?.ok ? (
+                  <span className="sv-check-line" role="status"><Check size={13} /> {t(lang, 'agent.sign.in')}</span>
+                ) : (
+                  <button type="button" className="sv-btn solid" disabled={busy === 'check'} onClick={() => void run('sign')}>
+                    <LogIn size={13} /> {t(lang, busy === 'sign' ? 'agent.sign.again' : 'agent.sign.do')}
+                  </button>
+                )}
+                {!check?.ok && answer('sign')}
+              </Line>
+            )}
+            {!program && (
               <Line label={t(lang, 'agent.key')}>
                 <KeyInput
                   lang={lang}
@@ -257,7 +292,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
                   />
                   <span className="sv-ai-note">{t(lang, `agent.model.${s.agentModel}`)}</span>
                 </>
-              ) : plan ? (
+              ) : program ? (
                 <select className="sv-select" aria-label={t(lang, 'agent.model')} value={s.agentChatgptModel} onChange={(e) => void patch({ agentChatgptModel: e.target.value })}>
                   <option value="">{t(lang, 'agent.model.auto')}</option>
                   {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -273,7 +308,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
                 />
               )}
             </Line>
-            {s.agentAi === 'chatgpt' && plan && (
+            {s.agentAi === 'chatgpt' && program && (
               // The plan's own words about a model; they come in English.
               <span className="sv-ai-about">{chosen ? chosen.about : t(lang, 'agent.model.auto.desc')}</span>
             )}
@@ -284,7 +319,7 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
       {(s.agentAi !== 'other' || own) && (
         <Row
           label={t(lang, 'agent.effort.label')}
-          desc={t(lang, efforts.length ? `agent.effort.desc.${effort ? (plan ? 'set' : 'set.key') : s.agentAi === 'chatgpt' && !plan ? 'other' : s.agentAi}` : 'agent.effort.desc.none')}
+          desc={t(lang, efforts.length ? `agent.effort.desc.${effort ? (program ? 'set' : 'set.key') : s.agentAi === 'chatgpt' && !program ? 'other' : s.agentAi}` : 'agent.effort.desc.none')}
           stacked
           keywords="thinking effort reasoning"
         >
@@ -293,22 +328,12 @@ export const AgentAi: React.FC<{ lang: UiLang; s: UserSettings; patch: Patch }> 
           )}
         </Row>
       )}
-      <Row label={t(lang, 'agent.check.label')} desc={t(lang, plan ? 'agent.check.desc' : 'agent.check.desc.key')} stacked>
+      <Row label={t(lang, 'agent.check.label')} desc={t(lang, plan ? 'agent.check.desc' : `agent.check.desc.${access}`)} stacked>
         <div className="sv-check">
           <button type="button" className="sv-btn" disabled={busy === 'check'} onClick={() => void run('check')}>
             <Activity size={13} /> {t(lang, 'agent.check.do')}
           </button>
-          {plan && !check?.ok && (
-            <button type="button" className="sv-btn" onClick={() => void run('sign')}>
-              <LogIn size={13} /> {t(lang, busy === 'sign' ? 'agent.sign.again' : 'agent.sign.do')}
-            </button>
-          )}
-          {busy && <span className="sv-check-line" role="status">{t(lang, busy === 'sign' ? 'agent.sign.busy' : 'agent.check.busy')}</span>}
-          {said && (
-            <span className={`sv-check-line${check?.ok ? '' : ' fault'}`} role="status">
-              {check?.ok ? <Check size={13} /> : <AlertTriangle size={13} />} {said}
-            </span>
-          )}
+          {answer('check')}
         </div>
         {wherefound && (
           <Field value={s.agentCommand} placeholder="C:\...\freefall.exe" label={t(lang, 'agent.command')} onSave={(v) => void patch({ agentCommand: v })} />
@@ -360,7 +385,7 @@ const OwnAis: React.FC<{
     return () => { live = false; clearTimeout(timer); };
   }, [of]);
   const models = (found.of === of && found.got?.models) || [];
-  const fault = found.of === of && found.got && !found.got.ok ? inWords(lang, found.got.why) : '';
+  const fault = found.of === of && found.got && !found.got.ok ? inWords(lang, found.got.why, false) : '';
 
   const ready = !!draft && !!draft.model.trim() && (maker.id !== 'openai-compatible' || !!draft.address.trim());
   const save = async () => {

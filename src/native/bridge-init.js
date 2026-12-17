@@ -143,6 +143,8 @@
     onAgentLevel: 'agent:level',
     // local models
     onModelsChanged: 'models:changed',
+    // a newer version on its way
+    onUpdateProgress: 'update:progress',
     // first run
     onOnboardingGoto: 'onboarding:goto',
   });

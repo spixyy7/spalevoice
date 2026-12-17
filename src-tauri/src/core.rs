@@ -8,7 +8,7 @@
 //! `%APPDATA%\com.spalestudio.spalevoice` — an empty directory beside the real
 //! one, with the app apparently having forgotten every setting.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `%APPDATA%` (roaming). Electron's `app.getPath('appData')`.
 pub fn roaming_app_data() -> PathBuf {
@@ -43,6 +43,28 @@ pub fn user_data_path() -> PathBuf {
 
 pub fn data_file(name: &str) -> PathBuf {
     user_data_path().join(name)
+}
+
+/// Write a file in one piece: beside it first, then in its place. SpaleVoice can
+/// be ended at any moment (an installer closes it), and a settings file cut off
+/// halfway reads as no settings at all.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = path.as_os_str().to_os_string();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    let put = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&beside)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&beside, path)
+    };
+    put().or_else(|_| {
+        // Something holds the old file open: better written the plain way than not.
+        let _ = std::fs::remove_file(&beside);
+        std::fs::write(path, bytes)
+    })
 }
 
 /// Milliseconds since 1970, as JavaScript's `Date.now()`.

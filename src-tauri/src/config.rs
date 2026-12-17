@@ -118,6 +118,7 @@ pub fn default_settings() -> Value {
         "contextCarryover": true,
         "noiseSuppression": "off",
         "micSensitivity": "medium",
+        "removePcSound": true,
         // Floating cloud
         "cloudEnabled": true,
         "cloudAlwaysOnTop": true,
@@ -169,7 +170,11 @@ pub fn default_settings() -> Value {
         // mouse and keyboard, so nobody gets it without choosing it.
         "agentHands": "app",
         "agentFrame": false,
+        "agentArrow": true,
+        "agentArrowColor": ARROW,
+        "agentArrowColors": [],
         "agentSwitch": true,
+        "agentSwitchAsk": true,
         "agentAppsMode": "any",
         "agentApps": [],
         "agentBlockedApps": crate::agent::BLOCKED_AT_FIRST,
@@ -181,6 +186,7 @@ pub fn default_settings() -> Value {
         "agentSend": "ask",
         "agentDelete": "ask",
         "agentPay": "never",
+        "agentOther": "ask",
         "agentMaxMinutes": 2,
         // History
         "saveHistory": true,
@@ -521,7 +527,7 @@ fn upsert_user_env(key: &str, value: &str) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&p, out.as_bytes()) {
+    if let Err(e) = crate::core::write_whole(&p, out.as_bytes()) {
         // The value is never logged. This is the one file in the product that
         // holds a live credential.
         crate::logline(&format!("[config] failed to write .env: {e}"));
@@ -824,10 +830,17 @@ fn load_settings(force: bool) -> Value {
     // A missing file, a truncated one, half a write interrupted by a power cut:
     // all of them are "no settings yet" rather than a reason to stop. This is a
     // dictation app; it must not fail to start because a JSON file lost its tail.
-    let raw: Value = std::fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or_else(|| json!({}));
+    let raw: Value = match std::fs::read_to_string(settings_path()).map(|t| serde_json::from_str::<Value>(&t)) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            // Put aside rather than written over by the first change.
+            let aside = crate::core::data_file("config.json.unreadable");
+            let kept = std::fs::copy(settings_path(), aside).is_ok();
+            crate::logline(&format!("[config] settings could not be read ({e}), kept a copy: {kept}"));
+            json!({})
+        }
+        Err(_) => json!({}),
+    };
     let migrated = migrate(&raw);
     {
         let mut c = settings_cache().lock().unwrap();
@@ -846,7 +859,7 @@ fn write_settings(s: &Value) {
     }
     // `JSON.stringify(s, null, 2)`: two-space indent, no trailing newline.
     let Ok(text) = serde_json::to_string_pretty(s) else { return };
-    if let Err(e) = std::fs::write(&p, text.as_bytes()) {
+    if let Err(e) = crate::core::write_whole(&p, text.as_bytes()) {
         crate::logline(&format!("[config] failed to save settings: {e}"));
     }
 }
@@ -907,6 +920,16 @@ pub const PROFILE_HOTKEYS: [&str; 7] = [
 /// The key for AI control, until another is picked. Held only while the
 /// feature is on.
 const DEFAULT_AGENT_HOTKEY: &str = "Control+Alt+J";
+/// The arrow's first colour and how many of their own a person can keep: the
+/// same as in `src/shared/arrow.ts`.
+const ARROW: &str = "#FF7246";
+const ARROW_OWN: usize = 6;
+
+fn arrow_color(v: Option<&Value>) -> Option<String> {
+    let c = v?.as_str()?.trim().to_uppercase();
+    let hex = c.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(c)
+}
 /// Its keys to mute the microphone and to stop, held only while it listens or
 /// works.
 const DEFAULT_MUTE_HOTKEY: &str = "Control+Alt+M";
@@ -975,24 +998,36 @@ fn migrate_agent(merged: &mut Map<String, Value>, s: &Map<String, Value>) {
         ("agentEffort", &AI_EFFORTS, ""),
         ("agentChatgptEffort", &AI_EFFORTS, ""),
         ("agentOpenaiEffort", &AI_EFFORTS, ""),
-        ("agentAccess", &["plan", "key"], "plan"),
-        ("agentChatgptAccess", &["plan", "key"], "plan"),
+        ("agentAccess", &["cli", "plan", "key"], "plan"),
+        ("agentChatgptAccess", &["cli", "plan", "key"], "plan"),
         ("agentSight", &["app", "screen"], "app"),
         ("agentHands", &["app", "screen"], "app"),
         ("agentAppsMode", &["any", "listed"], "listed"),
-        ("agentSend", &["ask", "never"], "never"),
-        ("agentDelete", &["ask", "never"], "never"),
-        ("agentPay", &["ask", "never"], "never"),
+        ("agentSend", &["ask", "always", "never"], "never"),
+        ("agentDelete", &["ask", "always", "never"], "never"),
+        ("agentPay", &["ask", "always", "never"], "never"),
+        ("agentOther", &["ask", "always", "never"], "ask"),
     ] {
         let known = merged.get(key).and_then(Value::as_str).is_some_and(|v| words.contains(&v));
         if !known {
             merged.insert(key.into(), json!(otherwise));
         }
     }
-    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame", "agentMemory"] {
+    let ask = merged.get("agentSwitchAsk").and_then(Value::as_bool) != Some(false);
+    merged.insert("agentSwitchAsk".into(), json!(ask));
+    for key in ["agentPictures", "agentPress", "agentType", "agentKeys", "agentScroll", "agentSwitch", "agentTalk", "agentFrame", "agentArrow", "agentMemory"] {
         let on = merged.get(key).and_then(Value::as_bool) == Some(true);
         merged.insert(key.into(), json!(on));
     }
+    let color = arrow_color(merged.get("agentArrowColor")).unwrap_or_else(|| ARROW.into());
+    let mut own: Vec<String> = Vec::new();
+    for c in merged.get("agentArrowColors").and_then(Value::as_array).into_iter().flatten().filter_map(|c| arrow_color(Some(c))) {
+        if own.len() < ARROW_OWN && !own.contains(&c) {
+            own.push(c);
+        }
+    }
+    merged.insert("agentArrowColor".into(), json!(color));
+    merged.insert("agentArrowColors".into(), json!(own));
     for key in ["agentCommand", "agentChatgptModel", "agentOpenaiModel"] {
         let v = js_string(merged.get(key)).trim().chars().take(400).collect::<String>();
         merged.insert(key.into(), json!(v));
@@ -1169,6 +1204,10 @@ pub fn hotkey_profile_patch(s: &Value, op: &str, id: &str, name: &str) -> Option
 }
 
 pub fn patch_settings(patch: &Value) -> Value {
+    // One change at a time, from reading to writing: two windows saving in the
+    // same instant each started from the old settings, and one choice was lost.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut merged = match load_settings(false) {
         Value::Object(m) => m,
         _ => Map::new(),
@@ -1644,6 +1683,41 @@ pub fn set_lang(lang: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What somebody chose is what they find after the app was closed, or a new
+    /// version installed: read back from the file, nothing is put back to a default.
+    #[test]
+    fn every_choice_about_the_ai_is_there_after_a_restart() {
+        let chosen = json!({
+            "agentEnabled": true, "agentAi": "other", "agentModel": "opus", "agentEffort": "max",
+            "agentAccess": "key", "agentChatgptAccess": "cli", "agentChatgptModel": "gpt-x", "agentChatgptEffort": "low",
+            "agentOpenaiModel": "gpt-y", "agentOpenaiEffort": "high", "agentAiId": "b2",
+            "agentAis": [
+                { "id": "a1", "name": "One", "maker": "gemini", "model": "g", "effort": "low", "address": "" },
+                { "id": "b2", "name": "Two", "maker": "openai-compatible", "model": "m", "effort": "", "address": "https://ai.example/v1" },
+            ],
+            "agentMemory": false, "agentNotes": ["Ana is ana_k"], "agentTalk": true, "agentPause": 3,
+            "agentSight": "screen", "agentHands": "screen", "agentFrame": true, "agentArrow": false,
+            "agentArrowColor": "#12AB9F", "agentArrowColors": ["#12AB9F"], "agentSwitch": false, "agentSwitchAsk": false,
+            "agentAppsMode": "listed", "agentApps": ["Excel"], "agentBlockedApps": ["KeePass"], "agentPictures": true,
+            "agentPress": false, "agentType": false, "agentKeys": false, "agentScroll": false,
+            "agentSend": "always", "agentDelete": "always", "agentPay": "ask", "agentOther": "never", "agentMaxMinutes": 5,
+        });
+        let file = temp_dir_for("choices").join("config.json");
+        let mut s = migrate(&chosen);
+        for _ in 0..3 {
+            crate::core::write_whole(&file, serde_json::to_string_pretty(&s).unwrap().as_bytes()).unwrap();
+            s = migrate(&serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap());
+            for (key, value) in chosen.as_object().unwrap() {
+                assert_eq!(&s[key], value, "{key}");
+            }
+        }
+        assert!(!file.with_extension("json.new").exists());
+        // Nothing the page can change was left out above.
+        for key in migrate(&json!({})).as_object().unwrap().keys().filter(|k| k.starts_with("agent")) {
+            assert!(chosen.get(key).is_some() || key == "agentCommand", "{key} is not checked");
+        }
+    }
 
     fn temp_dir_for(name: &str) -> PathBuf {
         let d = std::env::temp_dir()
@@ -2525,14 +2599,16 @@ mod profile_tests {
     #[test]
     fn a_damaged_ai_control_setting_falls_to_the_careful_side() {
         let s = migrate(&json!({
-            "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "always", "agentDelete": true,
+            "agentEnabled": "yes", "agentAppsMode": "everything", "agentSend": "sometimes", "agentSwitchAsk": "no", "agentOther": "maybe", "agentDelete": true,
             "agentSight": "everything", "agentHands": "everywhere", "agentSwitch": "on", "agentEffort": "most",
             "agentPictures": "on", "agentType": 1, "agentMaxMinutes": 600, "agentTalk": "yes", "agentPause": 0, "agentFrame": "yes",
+            "agentArrowColor": "red", "agentArrowColors": ["#12ab9f", "#12AB9F", 5, "blue", "#12345", "#000001", "#000002", "#000003", "#000004", "#000005", "#000006"],
             "agentBlockedApps": ["Excel.exe", "excel", "", 7], "agentApps": "Excel", "agentCommand": 5,
         }));
         assert_eq!(s["agentEnabled"], json!(false));
         assert_eq!(s["agentAppsMode"], json!("listed"));
         assert_eq!(s["agentSend"], json!("never"));
+        assert_eq!((&s["agentSwitchAsk"], &s["agentOther"]), (&json!(true), &json!("ask")), "what nobody understands is asked about");
         assert_eq!(s["agentDelete"], json!("never"));
         assert_eq!(s["agentSight"], json!("app"));
         assert_eq!(s["agentHands"], json!("app"));
@@ -2544,6 +2620,8 @@ mod profile_tests {
         assert_eq!(s["agentMaxMinutes"], json!(2));
         assert_eq!(s["agentTalk"], json!(false));
         assert_eq!(s["agentFrame"], json!(false));
+        assert_eq!((&s["agentArrow"], &s["agentArrowColor"]), (&json!(true), &json!("#FF7246")));
+        assert_eq!(s["agentArrowColors"], json!(["#12AB9F", "#000001", "#000002", "#000003", "#000004", "#000005"]));
         assert_eq!(s["agentPause"], json!(2));
         assert_eq!(s["agentBlockedApps"], json!(["Excel.exe"]));
         assert_eq!(s["agentApps"], json!([]));

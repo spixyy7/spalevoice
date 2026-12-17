@@ -909,6 +909,15 @@ Section Install
     IntOp $1 $1 / 1024
   ${EndIf}
   IntOp $0 $1 + ${ESTIMATEDSIZE}
+  ; SPALEVOICE: and the Freefall folder, which Tauri did not count.
+  Push $2
+  Push $3
+  Push $4
+  ${GetSize} "$INSTDIR\freefall" "/S=0K" $2 $3 $4
+  IntOp $0 $0 + $2
+  Pop $4
+  Pop $3
+  Pop $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "$0"
 

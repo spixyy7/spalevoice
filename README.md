@@ -5,14 +5,17 @@
 <h1 align="center">SpaleVoice</h1>
 
 <p align="center">
-  <b>Talk, and it types.</b><br>
-  Voice dictation for Windows, with the cloud, your own server or a model on your computer.
+  <b>Talk, and it types. Ask, and it does it.</b><br>
+  Voice dictation for Windows, with the cloud, your own server or a model on your computer,
+  and an AI that works in your apps when you tell it to.
 </p>
 
 <p align="center">
   <a href="https://github.com/spixyy7/spalevoice/releases/latest"><b>Download</b></a>
   &nbsp;&middot;&nbsp;
   <a href="#using-it">Using it</a>
+  &nbsp;&middot;&nbsp;
+  <a href="#ai-control-test">AI control</a>
   &nbsp;&middot;&nbsp;
   <a href="#privacy">Privacy</a>
   &nbsp;&middot;&nbsp;
@@ -38,7 +41,15 @@ You choose who does the listening:
   and two Serbian fine-tunes), NVIDIA Parakeet or Cohere Transcribe, downloaded
   once from their publishers. Nothing leaves the machine and nothing is billed.
 
-No account, no sign-in, and nothing is sent to us. It is free and
+It keeps hearing you while music plays: a voice detector on your computer tells a
+voice from a song, and what the computer plays itself is taken out of the microphone.
+
+There is also **[AI control](#ai-control-test)**, a test that is off until you switch it
+on: say "go to the next video" or "turn it down", and Claude, ChatGPT or an AI of your
+choice does it, with your own plan or key. It asks before it sends, deletes or does
+anything else risky, unless you tell it not to.
+
+No SpaleVoice account, and nothing is sent to us. It is free and
 open source under the [MIT licence](LICENSE).
 
 ## Download
@@ -49,9 +60,13 @@ and needs no administrator rights. Each release lists the installer's SHA-256.
 
 - The installer is not code-signed. If Windows shows *Windows protected your PC*,
   choose **More info**, then **Run anyway**.
-- A new version is installed by running its installer over the old one. Your
-  settings, keys, history and models stay. The app does not update itself;
-  Settings → App shows which version you have.
+- For a new version press **Check for updates** in Settings → App: it looks at the
+  releases page, and one more press downloads the new installer, checks that it
+  arrived whole and runs it. Running an installer over the old version yourself does
+  the same. Your settings, keys, history and models stay. Nothing is looked for or
+  installed without the press.
+- Everything AI control needs on this computer is in the installer, except the AI
+  itself. That is most of its size; switched off, it does not run.
 
 Windows 10 or 11, 64-bit. WebView2 comes with Windows 11; the installer fetches it
 on Windows 10 if it is missing.
@@ -78,6 +93,11 @@ finds a setting by name.
 - **Dictation**: toggle or hold-to-talk, stop after silence, microphone
   sensitivity, custom vocabulary (names and words the model keeps getting wrong),
   carrying context between phrases, noise suppression.
+- **Music and talk in the room**: a small voice detector (Silero VAD, on your computer)
+  tells a voice from music, so a sentence ends when you stop speaking and not when the
+  song does. What this computer plays itself is taken out of the microphone first;
+  switch that off under Dictation to dictate what comes out of the speakers. Somebody
+  singing or speaking on another device is still a voice.
 - **Text**: type the text in, only copy it, or show it in a popup first. Remove
   filler words: the built-in list (uh, um, hmm, a filler "like", the "..." a model
   writes where you paused) and your own words, added as tags. "I like it" and
@@ -125,9 +145,9 @@ shortcuts, added with **Add shortcut**, and any of them works.
 Off until you switch it on in Settings → AI control. Then press **Ctrl+Alt+J** in
 an app, say what you want done, and press it again. An AI does it in that app, or
 goes to the one you name, and answers in a sentence. A pill at the top middle of
-the screen shows what is going on: listening, thinking, working, a question with **Decline** and **Allow** and the
-seconds left to answer (silence is a no), and the reply. Its square stops
-everything, and so does **Esc** pressed twice.
+the screen shows what is going on: listening, thinking, working, a question with
+**Decline**, **Always allow** and **Allow** and the seconds left to answer (silence is a
+no), and the reply. Its square stops everything, and so does **Esc** pressed twice.
 
 With **Keep listening** on you press the shortcut once and just talk:
 
@@ -137,9 +157,9 @@ With **Keep listening** on you press the shortcut once and just talk:
 - On its own, the word "stop" stops what is running (so do "stani", "prekini",
   "停止" and a few more), and "stop listening" ends it. So do the shortcut pressed again, the ✕ on the pill and five quiet
   minutes. A dictation takes the microphone over and ends it too.
-- A question can be answered out loud: "allow", or "decline" ("dozvoli" and
-  "odbij" where Serbian is recognised, "允许" and "不允许" in Chinese). A plain "yes"
-  or a greeting is not an allow. An answer in the first two seconds is not taken:
+- A question can be answered out loud: "allow", "always allow" or "decline" ("dozvoli",
+  "uvek dozvoli" and "odbij" where Serbian is recognised, "允许", "始终允许" and "不允许"
+  in Chinese). A plain "yes" or a greeting is not an allow. An answer in the first two seconds is not taken:
   it was said before the question could be read.
 - The letter on the pill lights up while you are being heard.
 
@@ -147,18 +167,22 @@ Whenever it listens, the microphone on the pill mutes it, and so does
 **Ctrl+Alt+M**. **Ctrl+Alt+X** stops what the AI is doing, or the listening when
 it does nothing. Both work only while it listens or works, and both can be changed.
 
-It needs [Freefall](https://github.com/walidboulanouar/freefall), a separate free
-program that does the seeing and pressing, in a version that has `freefall talk`.
-**The published Freefall does not have that command yet**, so for now this works
-only with a build that has it. **Check** on the page says what is missing.
+The seeing and pressing is done by
+[Freefall for Windows](https://github.com/spixyy7/freefall-windows), our version of the
+open-source [Freefall](https://github.com/walidboulanouar/freefall). It comes with
+SpaleVoice, in the folder `freefall` beside it, with a Python of its own; there is
+nothing to install. The AI is yours: Claude Code or Codex signed in on this computer,
+or an API key. **Check** on the page says what is missing.
 
 - **Which AI**: Claude, ChatGPT, or one of **My AIs**. Each keeps its own model,
-  thinking effort and key, and finds them as you left them when you come back to it.
-  - **Claude** and **ChatGPT** run on *your plan* or on an *API key*. On a plan the
-    work is done by Claude Code or Codex, which have to be installed; **Sign in**
-    opens their own sign-in page in your browser, and SpaleVoice sees nothing of it.
-    ChatGPT's list of models is the one your plan has. With a key you pay by use;
-    ChatGPT then does not need Codex, and Claude still needs Claude Code.
+  thinking effort and key, and finds them as you left them when you come back to it,
+  also after SpaleVoice was closed or a new version was installed.
+  - **Claude** and **ChatGPT** run on the *CLI*, on *your plan* or on an *API key*.
+    The CLI is Claude Code or Codex as it is set up and signed in on this computer.
+    On your plan it is the same program, and **Sign in** appears: it starts that
+    program's own sign-in, on the AI's page in your browser, and SpaleVoice sees
+    nothing of it. ChatGPT's list of models is the one your plan has. With a key you
+    pay by use; ChatGPT then does not need Codex, and Claude still needs Claude Code.
   - **My AIs** is a list you fill yourself: as many as you like, each with a name, the
     maker (Gemini, OpenAI, Anthropic, OpenRouter, DeepSeek, Vercel AI Gateway, Ollama,
     LM Studio, or your own server in OpenAI's format), a model and a key. The pencil
@@ -177,14 +201,20 @@ only with a build that has it. **Check** on the page says what is missing.
   screen* shows it everything on the screen that app is on, other windows and
   notifications included.
 - **Where it acts**, with the whole screen: *One app at a time* presses and types in
-  the app it is in, in the background, and your mouse stays yours. *Anywhere* uses
-  your mouse and keyboard on the whole screen as you do, the taskbar and Windows'
-  own settings included, and goes to other apps without asking. The limits below
+  the app it is in, in the background, and your mouse stays yours. *Anywhere* works
+  on the whole screen as you do, the taskbar and Windows' own settings included, and
+  goes to other apps without asking. The limits below
   still hold. It does not click in or type into the apps on the never list or
   SpaleVoice itself, and does not press SpaleVoice's shortcuts. A click on a
   window behind brings that window to the front first, so that what a button says
-  can be checked before it is pressed. It types nothing into a password field. If
-  you use the mouse or keyboard while it acts, that step is dropped.
+  can be checked before it is pressed. It types nothing into a password field.
+- **Your mouse and its arrow**: you can both work at the same time. In a browser, and
+  in programs built on one (Discord, Spotify, VS Code), it does not touch your pointer
+  at all: it stays where it is and looks as it did, with the AI's arrow on or off.
+  Elsewhere Windows has only one pointer, so *Anywhere* takes it for the few
+  milliseconds of a click and puts it back; dragging there, or opening a menu that only
+  shows under a mouse, needs it for a moment longer. There is one keyboard: if you
+  click or type in the middle of a step, it looks again and repeats it.
 - **Sound volume**: "turn it up", "set the volume to 40", "mute". It belongs to
   Windows, not to an app, so the AI can change it wherever it acts.
 - **Which apps**: any app, or only the ones you list. The **never** list wins over
@@ -192,14 +222,24 @@ only with a build that has it. **Check** on the page says what is missing.
   keep out is black in the picture of the whole screen too.
 - **Pictures**: off, it gets only the names and contents of the controls of the app
   it is in. The whole screen needs them on.
+- **Arrow**: flies to where the AI is about to press, scroll or drag, a moment before
+  it does, waits there while the AI thinks, and gets a check mark when the
+  request is done. The AI does not see it, and neither do screenshots. Six colours to
+  pick from, and up to six of your own: **+** adds one, the × on it removes it. On
+  unless you switch it off.
 - **Orange frame**: the one Windows draws around what is being captured. Off unless
   you want to see it; Windows 10 always draws it.
 - **Go to other apps**: "open the calculator", "go to Chrome". It brings the app to
   the front or opens it from the Start menu. When it wants to go to one you did not
   name, the pill asks you first, unless it acts anywhere.
 - **What it may do**: press, type, use keys and scroll, each on its own switch.
-- **Risky steps**: sending, deleting and paying are each *Ask me* or *Never*.
-  Paying starts as *Never*. Passwords and signing in are always left to you.
+  Scrolling includes swiping: "next video", "swipe left" drag the way a finger does.
+- **Risky steps**: sending, deleting, paying, going to an app you did not name, and
+  other risky steps (closing things, shortcuts, what it cannot tell is harmless) are each
+  *Ask me*, *Always allow* or *Never*. Paying starts as *Never*, the others as *Ask
+  me*. **Always allow** on the pill, or said out loud, sets the same thing: from then
+  on that kind of step is not asked about, until you change it on the page. Passwords
+  and signing in are always left to you, and so are the apps on the never list.
 - **Longest time** for one request: 1, 2 or 5 minutes.
 
 Risky steps are recognised by what a button is called, so a badly named one can
@@ -291,6 +331,8 @@ ours. What it sends, it sends only to the places below.
   works; the list of models comes from the same place. A short answer to a question
   is sent to be recognised with a recording of the question in front of it, which
   is how "allow" is told apart from "hello".
+- **Check for updates**, when you press it: asks GitHub which release of SpaleVoice is
+  the newest, and downloads it from there if you press again.
 - The search for models already on your computer only reads your drives. Nothing
   about them is sent.
 - Your keys are kept in `%APPDATA%\spalevoice\.env` on your computer, each saved
@@ -321,6 +363,10 @@ shortcut / bubble / tray ──► shell (Rust) ──► hidden engine window (
 - `src-tauri/src/agent.rs` is AI control: it starts `freefall talk` for the app in
   front, hands it the request and the limits, and ends it with everything it
   started. `agent_apps.rs` finds, opens and brings forward the app it is sent to.
+  The program itself is the folder `freefall` next to `SpaleVoice.exe`, made in
+  [freefall-windows](https://github.com/spixyy7/freefall-windows).
+- `src/renderer/engine/vad.ts` is the voice detector: Silero VAD written out in
+  TypeScript, with its weights in `silero-vad.bin`, so it needs no runtime.
 - `src/renderer/` is the interface in React: the engine (microphone, voice
   detection, noise suppression), the bubble, Settings, the first-run setup, the
   launch splash, the popup and AI control's pill. Each window is the same bundle with a different
@@ -343,6 +389,12 @@ npm run build      # the interface into src-tauri/dist, then the installer
 
 `dev.bat` does the same as `npm run dev` by double-click. The installer lands in
 `src-tauri/target/release/bundle/nsis/`.
+
+`npm run build` first fetches Freefall for Windows into `src-tauri/freefall`: one
+release, named in `scripts/get-freefall.mjs` together with its SHA-256. To pack one you
+built yourself, run `node scripts/get-freefall.mjs <folder>` and then
+`cargo tauri build` in `src-tauri`. A dev build has no such folder beside it and uses
+the `freefall` on your PATH, or the one set under AI control.
 
 The dev binary is called `spalevoice-shell.exe` so that scripts which stop
 processes by name never touch an installed `SpaleVoice.exe`. Both use the same

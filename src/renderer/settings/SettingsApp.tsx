@@ -26,6 +26,7 @@ import {
 } from '../../shared/hotkeys';
 import './settings.css';
 import { ModelPicker, CLOUD_MODELS, DEFAULT_MODEL, ENGINE_ID, apiStatusKey, modelReady } from './ModelPicker';
+import { VersionRow } from './VersionRow';
 
 // ─── First paint ─────────────────────────────────────────────────────────────
 // The window is created before React exists, so main sends the resolved theme in
@@ -1396,6 +1397,12 @@ export const SettingsApp: React.FC = () => {
             <Segmented value={s.noiseSuppression} options={noiseModes(uiLang)} onChange={(v) => void patch({ noiseSuppression: v })} />
             <p className="sv-seg-hint">{noiseModeHint(uiLang, s.noiseSuppression)}</p>
           </Row>
+          <SwitchRow
+            label={t(uiLang, 'settings.pcsound.label')}
+            desc={t(uiLang, 'settings.pcsound.desc')}
+            checked={s.removePcSound}
+            onChange={(v) => void patch({ removePcSound: v })}
+          />
         </Section>
           </>
         )}
@@ -1795,15 +1802,12 @@ export const SettingsApp: React.FC = () => {
           >
             <button className="sv-btn" onClick={() => void resetUsage()}><RotateCcw size={12} /> {t(uiLang, 'settings.counter.reset')}</button>
           </Row>
-          <Row
+          <VersionRow
+            version={version}
+            lang={uiLang}
             label={t(uiLang, 'settings.version.label')}
-            desc={version
-              ? t(uiLang, 'settings.version.on', { version })
-              : t(uiLang, 'settings.version.desc')}
-            keywords="update version upgrade nova verzija azuriranje 更新 版本"
-          >
-            {null}
-          </Row>
+            keywords="check for updates version upgrade nova verzija proveri azuriranja ažuriranja 检查更新 更新 版本"
+          />
           <Row label={t(uiLang, 'settings.quit.label')} desc={t(uiLang, 'settings.quit.desc')}>
             <button className="sv-btn danger" onClick={() => { try { window.spaleVoice.quit(); } catch { /* noop */ } }}>
               <Power size={12} /> {t(uiLang, 'action.quit')}

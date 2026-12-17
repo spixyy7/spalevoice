@@ -1,10 +1,10 @@
 ; ─── SpaleVoice installer hooks ───────────────────────────────────────────────
 ;
 ; Inserted by nsis/installer.nsi (the forked tauri-bundler template) at the
-; points it names. Two hooks, and the first exists for one reason: this
-; installer lands on top of an electron-builder install of the same program, in
-; the same folder, under the same uninstall key — and nothing in the stock
-; template knows that install is there.
+; points it names. They are here because this installer lands on top of an
+; electron-builder install of the same program, in the same folder, under the
+; same uninstall key, which the stock template knows nothing of — and because
+; Freefall comes along as a whole folder.
 
 ; ─── Remove the Electron install this one replaces ────────────────────────────
 ;
@@ -38,6 +38,50 @@
 ;   a running SpaleVoice has passed, and the File commands come after. So a
 ;   failure here aborts with the old install still whole, which is the only
 ;   honest outcome: a folder holding half of two versions runs neither.
+; ─── Freefall, which AI control runs on ───────────────────────────────────────
+;
+; A whole folder (bin, and a Python of its own), put there by
+; scripts/get-freefall.mjs before the build. It is not listed under Tauri's
+; resources because those are only ever copied over: a module that a newer
+; Freefall no longer has would stay, and be loaded.
+;
+; So the old folder goes first, and by a rename, which either takes all of it or
+; nothing. It is refused while a Freefall from it still runs. That one ends with
+; the SpaleVoice that was just closed, but not always in the same instant.
+!define SV_FREEFALL "${__FILEDIR__}\..\freefall"
+!if ! /FileExists "${SV_FREEFALL}\bin\freefall-windows.exe"
+  !error "src-tauri\freefall is missing: run node scripts/get-freefall.mjs"
+!endif
+
+!macro SvPutFreefall
+  RMDir /r "$INSTDIR\freefall.old"
+  StrCpy $R5 0
+  sv_freefall_old:
+  ${If} ${FileExists} "$INSTDIR\freefall\*.*"
+    ClearErrors
+    Rename "$INSTDIR\freefall" "$INSTDIR\freefall.old"
+    ${If} ${Errors}
+      IntOp $R5 $R5 + 1
+      ${If} $R5 < 20
+        Sleep 500
+        Goto sv_freefall_old
+      ${EndIf}
+      MessageBox MB_ICONEXCLAMATION|MB_OK "The folder $INSTDIR\freefall is in use by another program. Nothing has been changed. Restart the computer and run this setup again." /SD IDOK
+      Abort "The folder freefall could not be replaced."
+    ${EndIf}
+  ${EndIf}
+  RMDir /r "$INSTDIR\freefall.old"
+  SetOutPath "$INSTDIR\freefall"
+  File /r "${SV_FREEFALL}\*.*"
+  SetOutPath $INSTDIR
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  RMDir /r "$INSTDIR\freefall.old"
+  RMDir /r "$INSTDIR\freefall"
+  RMDir "$INSTDIR"
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; What is on the desktop and in the Start menu right now, read BEFORE the
   ; uninstaller below deletes both. The Electron installer made those two
@@ -71,6 +115,8 @@
     Delete "$INSTDIR\${UNINSTALLERFILE}"
     SetOutPath $INSTDIR
   ${EndIf}
+
+  !insertmacro SvPutFreefall
 !macroend
 
 ; ─── Keep the Electron installer's shortcut memory alive ──────────────────────

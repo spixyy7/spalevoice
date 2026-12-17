@@ -56,6 +56,7 @@ mod transcribe;
 mod tray;
 mod trayi18n;
 mod types;
+mod update;
 
 use std::sync::Arc;
 

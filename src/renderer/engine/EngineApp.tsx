@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MicRecorder, encodeWavBase64 } from './recorder';
+import { MicRecorder, canRemovePcSound, encodeWavBase64 } from './recorder';
+import voiceModelUrl from './silero-vad.bin?url';
 import { playCue, setCueVolume, setCuePack } from '../audio/cues';
 import type {
   DictationLang, MicSensitivity, MissingKey, NoiseSuppression, PublicConfig, VoiceState,
@@ -71,6 +72,9 @@ export const EngineApp: React.FC = () => {
   const noiseRef = useRef<NoiseSuppression>('off');
   // VAD sensitivity is read when the recorder is constructed → restart on change.
   const sensitivityRef = useRef<MicSensitivity>('medium');
+  // Decided when the microphone is opened → restart on change as well.
+  const removePcSoundRef = useRef(true);
+  const voiceModelRef = useRef<ArrayBuffer | null>(null);
   // Auto-stop is read live every frame → no restart needed.
   const autoStopMsRef = useRef(0);
 
@@ -87,6 +91,15 @@ export const EngineApp: React.FC = () => {
   // nothing else has to be true for a hotkey press to work. Tell main so the
   // launch splash can dismiss on a real signal rather than a guessed delay.
   useEffect(() => { window.spaleVoice?.engineReady?.(); }, []);
+
+  // Both are only read here, ahead of the first press: no microphone is opened.
+  useEffect(() => {
+    fetch(voiceModelUrl)
+      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+      .then((b) => { voiceModelRef.current = b; })
+      .catch((err) => console.warn('[engine] no voice detector, loudness alone decides:', (err as Error)?.message));
+    void canRemovePcSound();
+  }, []);
 
   // NOT WARMED AT LAUNCH, and it was tried.
   //
@@ -125,6 +138,7 @@ export const EngineApp: React.FC = () => {
       setCuePack(s.cueSound);
       noiseRef.current = s.noiseSuppression || 'off';
       sensitivityRef.current = s.micSensitivity || 'medium';
+      removePcSoundRef.current = s.removePcSound !== false;
       autoStopMsRef.current = (s.autoStopSeconds || 0) * 1000;
     }).catch(() => { /* noop */ });
     const offSettings = window.spaleVoice?.onSettingsChanged?.((s) => {
@@ -136,14 +150,16 @@ export const EngineApp: React.FC = () => {
       autoStopMsRef.current = (s.autoStopSeconds || 0) * 1000;
       if (!sessionRef.current?.turnMs) recorderRef.current?.setAutoStopMs(autoStopMsRef.current);
       const nextSensitivity = s.micSensitivity || 'medium';
-      const sensitivityChanged = nextSensitivity !== sensitivityRef.current;
+      const nextRemove = s.removePcSound !== false;
+      const reopen = nextSensitivity !== sensitivityRef.current || nextRemove !== removePcSoundRef.current;
       sensitivityRef.current = nextSensitivity;
+      removePcSoundRef.current = nextRemove;
       // The VAD floor is computed when the recorder is constructed, so changing
       // it mid-session means rebuilding. The denoiser is not — it runs over each
       // finished utterance, so it can simply be told.
       noiseRef.current = s.noiseSuppression || 'off';
       recorderRef.current?.setNoiseSuppression(noiseRef.current);
-      if (sensitivityChanged && recordingRef.current) restartRecorder();
+      if (reopen && recordingRef.current) restartRecorder();
     });
 
     const offLang = window.spaleVoice?.onDictationLang?.((l) => { if (l) langRef.current = l; });
@@ -295,6 +311,8 @@ export const EngineApp: React.FC = () => {
       deviceId: micIdRef.current || undefined,
       noiseSuppression: noiseRef.current,
       sensitivity: sensitivityRef.current,
+      voiceModel: voiceModelRef.current,
+      removePcSound: removePcSoundRef.current,
       // A conversation is mostly silence; the host ends one that is forgotten.
       autoStopMs: session.turnMs ? 0 : autoStopMsRef.current,
       onVoiceState: (speaking, silentMs) => { if (ownsRecorder(session, rec)) onVoice(session, speaking, silentMs ?? 0); },

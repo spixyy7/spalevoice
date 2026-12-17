@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Row, Section, Segmented, SwitchRow } from './controls';
 import { AgentAi, AgentNotes } from './AgentAi';
+import { ArrowColors } from './ArrowColors';
 import type { UserSettings } from '../../shared/types';
 import { t, type UiLang } from '../../shared/i18n';
 
@@ -103,8 +104,9 @@ export const AgentPage: React.FC<{
 }> = ({ lang, s, patch, shortcut }) => {
   // The person's own mouse and keyboard on the whole screen, as the host reads it.
   const anywhere = s.agentHands === 'screen' && s.agentSight === 'screen' && s.agentPictures && s.agentSwitch;
-  const askOrNever = [
+  const may = [
     { value: 'ask' as const, label: t(lang, 'agent.ask') },
+    { value: 'always' as const, label: t(lang, 'agent.always') },
     { value: 'never' as const, label: t(lang, 'agent.never') },
   ];
 
@@ -190,23 +192,39 @@ export const AgentPage: React.FC<{
           checked={s.agentPictures}
           onChange={(v) => void patch(v ? { agentPictures: v } : { agentPictures: v, agentSight: 'app' })}
         />
+        <SwitchRow label={t(lang, 'agent.arrow.label')} desc={t(lang, 'agent.arrow.desc')} checked={s.agentArrow} onChange={(v) => void patch({ agentArrow: v })} />
+        {s.agentArrow && (
+          <Row label={t(lang, 'agent.arrow.color')} keywords={t(lang, 'agent.arrow.label')}>
+            <ArrowColors lang={lang} value={s.agentArrowColor} own={s.agentArrowColors} onChange={(v) => void patch(v)} />
+          </Row>
+        )}
         <SwitchRow label={t(lang, 'agent.frame.label')} desc={t(lang, 'agent.frame.desc')} checked={s.agentFrame} onChange={(v) => void patch({ agentFrame: v })} />
       </Section>
 
       <Section label={t(lang, 'agent.does')} keywords={t(lang, 'agent.keywords')}>
-        <SwitchRow label={t(lang, 'agent.switch.label')} desc={t(lang, anywhere ? 'agent.switch.desc.anywhere' : 'agent.switch.desc')} checked={s.agentSwitch} onChange={(v) => void patch({ agentSwitch: v })} />
+        <Row label={t(lang, 'agent.switch.label')} desc={t(lang, anywhere ? 'agent.switch.desc.anywhere' : s.agentSwitch && !s.agentSwitchAsk ? 'agent.switch.desc.always' : 'agent.switch.desc')}>
+          <Segmented
+            value={!s.agentSwitch ? 'never' : anywhere || !s.agentSwitchAsk ? 'always' : 'ask'}
+            // Anywhere on the screen, it goes to another app by clicking it.
+            options={anywhere ? may.slice(1) : may}
+            onChange={(v) => void patch(v === 'never' ? { agentSwitch: false } : { agentSwitch: true, agentSwitchAsk: v === 'ask' })}
+          />
+        </Row>
         <SwitchRow label={t(lang, 'agent.press.label')} desc={t(lang, 'agent.press.desc')} checked={s.agentPress} onChange={(v) => void patch({ agentPress: v })} />
         <SwitchRow label={t(lang, 'agent.type.label')} desc={t(lang, 'agent.type.desc')} checked={s.agentType} onChange={(v) => void patch({ agentType: v })} />
         <SwitchRow label={t(lang, 'agent.keys.label')} desc={t(lang, 'agent.keys.desc')} checked={s.agentKeys} onChange={(v) => void patch({ agentKeys: v })} />
         <SwitchRow label={t(lang, 'agent.scroll.label')} desc={t(lang, 'agent.scroll.desc')} checked={s.agentScroll} onChange={(v) => void patch({ agentScroll: v })} />
         <Row label={t(lang, 'agent.send.label')} desc={t(lang, 'agent.send.desc')}>
-          <Segmented value={s.agentSend} options={askOrNever} onChange={(v) => void patch({ agentSend: v })} />
+          <Segmented value={s.agentSend} options={may} onChange={(v) => void patch({ agentSend: v })} />
         </Row>
         <Row label={t(lang, 'agent.delete.label')} desc={t(lang, 'agent.delete.desc')}>
-          <Segmented value={s.agentDelete} options={askOrNever} onChange={(v) => void patch({ agentDelete: v })} />
+          <Segmented value={s.agentDelete} options={may} onChange={(v) => void patch({ agentDelete: v })} />
         </Row>
         <Row label={t(lang, 'agent.pay.label')} desc={t(lang, 'agent.pay.desc')}>
-          <Segmented value={s.agentPay} options={askOrNever} onChange={(v) => void patch({ agentPay: v })} />
+          <Segmented value={s.agentPay} options={may} onChange={(v) => void patch({ agentPay: v })} />
+        </Row>
+        <Row label={t(lang, 'agent.other.label')} desc={t(lang, 'agent.other.desc')}>
+          <Segmented value={s.agentOther} options={may} onChange={(v) => void patch({ agentOther: v })} />
         </Row>
         <Row label={t(lang, 'agent.time.label')} desc={t(lang, 'agent.time.desc')}>
           <Segmented

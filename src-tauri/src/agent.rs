@@ -133,7 +133,8 @@ struct Pick {
     ai: String,
     model: String,
     effort: String,
-    /// `plan`: what its own program is signed in with. `key`: an API key.
+    /// `cli`: its own program, with whatever that is signed in with. `plan`:
+    /// the same on the plan, also where there is a key around. `key`: an API key.
     access: &'static str,
     address: String,
 }
@@ -142,7 +143,11 @@ struct Pick {
 const OPENAI_AT_FIRST: &str = "gpt-6-luna";
 
 fn pick_of(s: &Value) -> Pick {
-    let access = |k: &str| if text(s, k) == "key" { "key" } else { "plan" };
+    let access = |k: &str| match text(s, k) {
+        "key" => "key",
+        "cli" => "cli",
+        _ => "plan",
+    };
     let of = |k: &str| text(s, k).to_string();
     match text(s, "agentAi") {
         "chatgpt" if access("agentChatgptAccess") == "key" => {
@@ -154,7 +159,7 @@ fn pick_of(s: &Value) -> Pick {
             ai: "chatgpt".into(),
             model: of("agentChatgptModel"),
             effort: of("agentChatgptEffort"),
-            access: "plan",
+            access: access("agentChatgptAccess"),
             ..Pick::default()
         },
         "other" => {
@@ -199,7 +204,11 @@ fn key_for(pick: &Pick) -> Result<String, &'static str> {
 /// different sessions: see `ensure`.
 pub fn setup_of(s: &Value, exe: &str) -> Value {
     let on = |k: &str| s.get(k).and_then(Value::as_bool).unwrap_or(true);
-    let kind = |k: &str| if text(s, k) == "ask" { "ask" } else { "never" };
+    let kind = |k: &str| match text(s, k) {
+        "ask" => "ask",
+        "always" => "always",
+        _ => "never",
+    };
     let names = |k: &str| s.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
     let pick = pick_of(s);
     json!({
@@ -215,6 +224,8 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
         "reserved": own_shortcuts(s),
         // Windows' own frame around what is being looked at.
         "frame": s.get("agentFrame").and_then(Value::as_bool) == Some(true),
+        // The arrow that goes where it presses, in the person's colour.
+        "arrow": if s.get("agentArrow").and_then(Value::as_bool) == Some(true) { json!(text(s, "agentArrowColor")) } else { Value::Null },
         "only": if text(s, "agentAppsMode") == "listed" { names("agentApps") } else { Value::Null },
         "switch": may_go(s),
         "ai": pick.ai,
@@ -239,17 +250,29 @@ pub fn setup_of(s: &Value, exe: &str) -> Value {
             "send": kind("agentSend"),
             "delete": kind("agentDelete"),
             "pay": kind("agentPay"),
+            "other": kind("agentOther"),
         },
     })
 }
 
-/// The program to start: the path from Settings, or `freefall` where a
-/// terminal would find it. The PATH is walked by hand because `Command` only
-/// ever looks for an .exe, and Freefall is often a small .cmd.
+/// The Freefall that comes with SpaleVoice (see nsis/hooks.nsh): a Python of
+/// its own with Freefall in it, in a folder beside the program.
+fn bundled() -> Option<PathBuf> {
+    let here = std::env::current_exe().ok()?;
+    Some(here.parent()?.join(r"freefall\brain\python\python.exe")).filter(|p| p.is_file())
+}
+
+/// The program to start: the path from Settings, the one that came along, or
+/// `freefall` where a terminal would find it. The PATH is walked by hand
+/// because `Command` only ever looks for an .exe, and Freefall is often a
+/// small .cmd.
 fn command_path(set: &str) -> Option<PathBuf> {
     let set = set.trim().trim_matches('"');
     if !set.is_empty() {
         return Some(PathBuf::from(set)).filter(|p| p.is_file());
+    }
+    if let Some(own) = bundled() {
+        return Some(own);
     }
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
@@ -269,6 +292,10 @@ fn quiet(program: &PathBuf) -> Command {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
+    }
+    if bundled().as_ref() == Some(program) {
+        // -I: nothing of another Python on this computer gets into it.
+        c.args(["-I", "-B", "-m", "freefall.cli"]);
     }
     c
 }
@@ -319,8 +346,37 @@ impl Live {
 struct Question {
     id: String,
     what: String,
+    /// What it is about: the names Freefall has for its limits, or `GOING`.
+    /// Those are the settings that "always allow" changes.
+    about: Vec<String>,
     seconds: u64,
     asked: Instant,
+}
+
+/// What the person says to a question.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reply {
+    No,
+    Yes,
+    /// Yes, and no more questions about this kind of step.
+    Always,
+}
+
+/// The settings that say from now on what "always allow" said once.
+fn always_patch(about: &[String]) -> Value {
+    let mut patch = serde_json::Map::new();
+    for what in about {
+        let (key, value) = match what.as_str() {
+            "send" => ("agentSend", json!("always")),
+            "delete" => ("agentDelete", json!("always")),
+            "pay" => ("agentPay", json!("always")),
+            "other" => ("agentOther", json!("always")),
+            GOING => ("agentSwitchAsk", json!(false)),
+            _ => continue,
+        };
+        patch.insert(key.into(), value);
+    }
+    Value::Object(patch)
 }
 
 // ─── What a conversation listens for besides requests ────────────────────────
@@ -338,6 +394,12 @@ const ALLOW_WORDS: [&str; 14] = [
     "allow", "allow it", "i allow", "i allow it", "yes allow", "yes allow it", "allow allow",
     "dozvoli", "dozvoljavam", "da dozvoli", "дозволи", "дозвољавам", "允许", "允許",
 ];
+const ALWAYS_WORDS: [&str; 21] = [
+    "always allow", "always allow it", "always allow this", "always allow that", "i always allow", "yes always allow",
+    "allow always", "allow it always", "always", "yes always", "allow all", "allow everything",
+    "uvek dozvoli", "dozvoli uvek", "uvijek dozvoli", "uvek dozvoljavam", "увек дозволи", "дозволи увек",
+    "始终允许", "总是允许", "一直允许",
+];
 const NO_WORDS: [&str; 24] = [
     "decline", "i decline", "decline it", "no decline", "declined", "deny", "i deny", "refuse", "dont allow", "do not allow",
     "no", "ne", "nemoj", "ne dozvoli", "ne dozvoljavam", "odbij", "odbijam", "не", "немој", "одбиј", "одбијам",
@@ -353,6 +415,8 @@ const QUESTION: &[u8] = include_bytes!("../assets/allow-or-decline.wav");
 /// How "allow" and "decline" come back after the question. Nothing that is a
 /// word of its own is an allow: people greet each other while it waits.
 const LIKE_ALLOW: [&str; 5] = ["allowed", "aloud", "a loud", "alow", "allow please"];
+const LIKE_ALWAYS: [&str; 6] =
+    ["always allowed", "always aloud", "always a loud", "always alow", "all ways allow", "always allow please"];
 const LIKE_DECLINE: [&str; 9] =
     ["declines", "declaim", "the line", "decline please", "recline", "incline", "digline", "de klein", "dekline"];
 
@@ -384,6 +448,7 @@ pub fn spoken_answer(heard: &str) -> String {
     let rest = words[3..].join(" ");
     match bare(&rest).as_str() {
         said if LIKE_ALLOW.contains(&said) => "Allow".into(),
+        said if LIKE_ALWAYS.contains(&said) => "Always allow".into(),
         said if LIKE_DECLINE.contains(&said) => "Decline".into(),
         _ => rest,
     }
@@ -404,7 +469,7 @@ enum Heard {
     Words,
     Stop,
     End,
-    Answer(String, bool),
+    Answer(String, Reply),
     Nothing,
 }
 
@@ -473,7 +538,7 @@ impl State {
             "speaking": self.speaking,
             "talk": self.talk,
             "question": self.questions.front().map(|q| json!({
-                "id": q.id, "what": q.what, "seconds": q.seconds,
+                "id": q.id, "what": q.what, "seconds": q.seconds, "always": always_patch(&q.about) != json!({}),
             })),
         })
     }
@@ -527,9 +592,18 @@ impl State {
                 return if self.busy { Heard::Stop } else { Heard::Nothing };
             }
             if let Some(q) = self.questions.front() {
-                if is(&ALLOW_WORDS) || is(&NO_WORDS) {
+                let reply = if is(&ALWAYS_WORDS) {
+                    Some(Reply::Always)
+                } else if is(&ALLOW_WORDS) {
+                    Some(Reply::Yes)
+                } else if is(&NO_WORDS) {
+                    Some(Reply::No)
+                } else {
+                    None
+                };
+                if let Some(reply) = reply {
                     let read = q.asked.elapsed() >= READ_FIRST;
-                    return if read { Heard::Answer(q.id.clone(), is(&ALLOW_WORDS)) } else { Heard::Nothing };
+                    return if read { Heard::Answer(q.id.clone(), reply) } else { Heard::Nothing };
                 }
             }
         }
@@ -598,7 +672,9 @@ impl State {
             }
             "question" => {
                 let seconds = e.get("seconds").and_then(Value::as_u64).unwrap_or(60);
-                self.questions.push_back(Question { id: part("id"), what: part("what"), seconds, asked: Instant::now() });
+                let about = e.get("about").and_then(Value::as_array).into_iter().flatten();
+                let about = about.filter_map(|k| k.as_str().map(str::to_string)).collect();
+                self.questions.push_back(Question { id: part("id"), what: part("what"), about, seconds, asked: Instant::now() });
                 // It is past thinking; not every AI says so by itself.
                 self.phase = "working";
                 true
@@ -837,7 +913,8 @@ fn enter(
 ) -> Result<(String, bool), &'static str> {
     enterable(s, found)?;
     let here = found.hwnd.is_some() && found.exe.as_deref().is_some_and(|e| same_app(e, from));
-    if !here && !anywhere(s) && !crate::agent_apps::named(heard, &found.names) {
+    let asks = s.get("agentSwitchAsk").and_then(Value::as_bool) != Some(false);
+    if !here && asks && !anywhere(s) && !crate::agent_apps::named(heard, &found.names) {
         ask(app, gen, GOING, format!("go to \"{}\"", found.names[0]))?;
     }
     let here = match found.hwnd {
@@ -862,7 +939,10 @@ fn ask(app: &AppHandle, gen: u64, id: &str, what: String) -> Result<(), &'static
         st.own.retain(|(i, _)| i != id);
         st.questions.retain(|q| q.id != id);
         st.own.push((id.into(), tell));
-        st.questions.push_back(Question { id: id.into(), what, seconds: 60, asked: Instant::now() });
+        // Notes it was not asked to keep are asked about each time: what is in
+        // them is believed later.
+        let about = if id == GOING { vec![GOING.into()] } else { vec![] };
+        st.questions.push_back(Question { id: id.into(), what, about, seconds: 60, asked: Instant::now() });
         st.phase = "working";
     }
     plate(app);
@@ -1092,7 +1172,7 @@ pub fn hear(app: &AppHandle, words: &str) {
         }
         Heard::Stop => stop(app),
         Heard::End => hang_up(app, "said so"),
-        Heard::Answer(id, yes) => answer(app, &id, yes),
+        Heard::Answer(id, reply) => answer(app, &id, reply),
     }
 }
 
@@ -1273,13 +1353,15 @@ pub fn stop(app: &AppHandle) {
 
 /// Yes or no to the question in front. Anything that is not a clear yes to the
 /// question that is really being asked is a no, or nothing at all.
-pub fn answer(app: &AppHandle, id: &str, yes: bool) {
-    {
+pub fn answer(app: &AppHandle, id: &str, reply: Reply) {
+    let yes = reply != Reply::No;
+    let patch = {
         let mut st = state().lock().unwrap();
         if st.questions.front().map(|q| q.id.as_str()) != Some(id) {
             return;
         }
-        st.questions.pop_front();
+        let about = st.questions.pop_front().map(|q| q.about).unwrap_or_default();
+        let patch = if reply == Reply::Always { always_patch(&about) } else { json!({}) };
         // The one behind it comes up only now, and has to be read first too.
         if let Some(q) = st.questions.front_mut() {
             q.asked = Instant::now();
@@ -1287,10 +1369,24 @@ pub fn answer(app: &AppHandle, id: &str, yes: bool) {
         if let Some(i) = st.own.iter().position(|(i, _)| i == id) {
             let _ = st.own.remove(i).1.send(yes);
         } else if let Some(l) = st.live.as_mut() {
-            l.tell(json!({ "do": "answer", "id": id, "yes": yes }));
+            // It goes on under the new rule; another session is not needed for it.
+            if reply == Reply::Always {
+                for what in &about {
+                    l.setup["limits"][what] = json!("always");
+                }
+            }
+            l.tell(json!({ "do": "answer", "id": id, "yes": yes, "always": reply == Reply::Always }));
         }
+        patch
+    };
+    crate::logline(match reply {
+        Reply::No => "[agent] the person said no",
+        Reply::Yes => "[agent] the person said yes",
+        Reply::Always => "[agent] the person said always",
+    });
+    if patch != json!({}) {
+        crate::dispatch::apply_settings_patch(app, &patch);
     }
-    crate::logline(&format!("[agent] the person said {}", if yes { "yes" } else { "no" }));
     plate(app);
 }
 
@@ -1356,14 +1452,14 @@ pub fn plate_state() -> Value {
     plate
 }
 
-/// The two words to answer with, in the language the speech model listens for.
+/// The words to answer with, in the language the speech model listens for.
 fn answers() -> Value {
     let s = crate::config::settings();
     let lang = crate::langs::effective(text(&s, "model"), text(&s, "serverModel"), &crate::relay::dictation_lang());
     match lang.as_str() {
-        "sr" | "hr" | "bs" => json!(["dozvoli", "odbij"]),
-        "zh" => json!(["允许", "不允许"]),
-        _ => json!(["allow", "decline"]),
+        "sr" | "hr" | "bs" => json!(["dozvoli", "odbij", "uvek dozvoli"]),
+        "zh" => json!(["允许", "不允许", "始终允许"]),
+        _ => json!(["allow", "decline", "always allow"]),
     }
 }
 
@@ -1451,7 +1547,11 @@ pub fn check() -> Value {
         Ok(key) => key,
         Err(why) => return json!({ "ok": false, "why": why }),
     };
-    let mut args = vec!["--check", pick.ai.as_str(), "--access", pick.access];
+    let mut args = vec!["--check", pick.ai.as_str()];
+    // Without a word about it, the AI's own program is taken as it is.
+    if pick.access != "cli" {
+        args.extend(["--access", pick.access]);
+    }
     if !pick.address.is_empty() {
         args.extend(["--address", pick.address.as_str()]);
     }
@@ -1463,7 +1563,7 @@ pub fn check() -> Value {
 /// `typed` is a key that is not saved yet.
 pub fn models(of: &Value, typed: &str) -> Value {
     let who = text(of, "who");
-    let plan = who == "chatgpt" && pick_of(&json!({ "agentAi": "chatgpt", "agentChatgptAccess": text(of, "access") })).access == "plan";
+    let plan = who == "chatgpt" && text(of, "access") != "key";
     let ai = if plan { "chatgpt" } else if who == "chatgpt" { "openai" } else { text(of, "maker") };
     if !plan && !crate::config::AI_MAKERS.contains(&ai) {
         return json!({ "ok": false, "why": "bad-ai" });
@@ -1700,6 +1800,8 @@ mod tests {
         assert_eq!(next["seconds"], 300);
         assert_ne!(first, next, "another set of rules is another session");
         s["agentSend"] = json!("always");
+        assert_eq!(setup_of(&s, "Mail")["limits"]["send"], "always");
+        s["agentSend"] = json!("sometimes");
         assert_eq!(setup_of(&s, "Mail")["limits"]["send"], "never", "a word nobody knows is a no");
     }
 
@@ -1720,8 +1822,13 @@ mod tests {
         assert_eq!(said(&s), "claude|opus|max|plan|");
         s["agentAccess"] = json!("key");
         assert_eq!(said(&s), "claude|opus|max|key|");
+        s["agentAccess"] = json!("cli");
+        assert_eq!(said(&s), "claude|opus|max|cli|");
+        assert_eq!(key_for(&pick_of(&s)), Ok(String::new()), "its own program needs no key from here");
         s["agentAi"] = json!("chatgpt");
         assert_eq!(said(&s), "chatgpt|gpt-x|low|plan|");
+        s["agentChatgptAccess"] = json!("cli");
+        assert_eq!(said(&s), "chatgpt|gpt-x|low|cli|");
         s["agentChatgptAccess"] = json!("key");
         assert_eq!(said(&s), format!("openai:{OPENAI_AT_FIRST}||high|key|"));
         s["agentAi"] = json!("other");
@@ -1745,6 +1852,8 @@ mod tests {
         for (heard, said) in [
             ("Allow or decline. Allow.", "Allow."),
             ("Allow or decline? Aloud.", "Allow"),
+            ("Allow or decline. Always allow.", "Always allow."),
+            ("Allow or decline? Always aloud.", "Always allow"),
             ("Allow or decline. The line.", "Decline"),
             ("Allow, or decline? Open the calculator.", "Open the calculator."),
             ("Allow or decline.", ""),
@@ -1890,8 +1999,16 @@ mod tests {
         assert_eq!(st.hear("Allow"), Heard::Nothing, "nobody can have read it yet");
         st.questions[0].asked = Instant::now() - READ_FIRST;
         assert_eq!(st.hear("Yes."), Heard::Words);
-        assert_eq!(st.hear("Allow."), Heard::Answer("k1".into(), true));
-        assert_eq!(st.hear("Ne"), Heard::Answer("k1".into(), false));
+        assert_eq!(st.hear("Allow."), Heard::Answer("k1".into(), Reply::Yes));
+        assert_eq!(st.hear("Always allow."), Heard::Answer("k1".into(), Reply::Always));
+        assert_eq!(st.hear("Uvek dozvoli!"), Heard::Answer("k1".into(), Reply::Always));
+        assert_eq!(st.hear("Ne"), Heard::Answer("k1".into(), Reply::No));
+        assert_eq!(st.plate()["question"]["always"], json!(false), "it did not say what it is about");
+        assert_eq!(always_patch(&["send".into(), "pay".into(), "fly".into()]), json!({ "agentSend": "always", "agentPay": "always" }));
+        assert_eq!(always_patch(&[GOING.into()]), json!({ "agentSwitchAsk": false }));
+        st.questions.clear();
+        st.take(&json!({ "event": "question", "id": "k2", "what": "press button", "about": ["send"] }));
+        assert_eq!(st.plate()["question"]["always"], json!(true));
         let mut once = State { phase: "listening", open: true, ..State::default() };
         assert_eq!(once.hear("stop"), Heard::Words);
         once.hang_up();
@@ -1914,6 +2031,8 @@ mod tests {
         assert_eq!(setup["whole"], json!(true));
         assert_eq!(setup["frame"], json!(false));
         assert_eq!(setup_of(&json!({ "agentFrame": true }), "Excel")["frame"], json!(true));
+        let arrow = |on: bool| setup_of(&json!({ "agentArrow": on, "agentArrowColor": "#4C8DFF" }), "Excel")["arrow"].clone();
+        assert_eq!((arrow(true), arrow(false)), (json!("#4C8DFF"), Value::Null));
         assert_eq!(setup["effort"], json!("high"));
         assert_eq!(setup["never"], json!(["KeePass"]));
         assert_eq!(setup["free"], json!(false), "seeing the screen is not using it");

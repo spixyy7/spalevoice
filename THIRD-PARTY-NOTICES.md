@@ -19,7 +19,10 @@ Apache-2.0 ones also require a copy of the licence with a distribution.
 | [tauri-winrt-notification](https://github.com/tauri-apps/winrt-notification) | MIT or Apache-2.0 | the "dictation is ready" notification |
 | [React](https://github.com/facebook/react) + React DOM | MIT | every window's interface |
 | [lucide-react](https://github.com/lucide-icons/lucide) | ISC | icons |
-| [Freefall](https://github.com/walidboulanouar/freefall) | MIT, © 2026 Freefall contributors | the look of AI control's pill (measures, colours and springs of its Mac app). The program itself is not included |
+| [Freefall](https://github.com/walidboulanouar/freefall) | MIT, © 2026 Freefall contributors | the look of AI control's pill (measures, colours and springs of its Mac app), and the program AI control runs on, as [Freefall for Windows](https://github.com/spixyy7/freefall-windows), in the folder `freefall` |
+| [Python](https://www.python.org) 3.13, embeddable package | PSF-2.0; licence in `freefall/brain/python/LICENSE.txt` | runs Freefall |
+| the Python packages Freefall needs (listed below) | see below; each one's licence text is in its `.dist-info` folder under `freefall/brain/python/Lib/site-packages` | Freefall |
+| [Silero VAD](https://github.com/snakers4/silero-vad) 6.3, the 16 kHz model | MIT, © 2020-present Silero Team | the voice detector of dictation: its weights, in `src/renderer/engine/silero-vad.bin` |
 | [Piper](https://github.com/rhasspy/piper) voice `en_US-ljspeech` | trained on the [LJ Speech dataset](https://keithito.com/LJ-Speech-Dataset/), public domain | it spoke the one sentence in `src-tauri/assets/allow-or-decline.wav`. Neither Piper nor the voice is included |
 | [UI SFX](https://github.com/romainsimon/uisfx) "minimal" and "zen" sounds | CC0 1.0 (public domain) | the Minimal and Zen cue sounds, in `src/renderer/public/sounds` |
 | [Vite](https://github.com/vitejs/vite) | MIT | building the interface (build-time only) |
@@ -32,6 +35,22 @@ Transcription is performed by whichever third-party service the user selects and
 supplies a key for — OpenAI or ElevenLabs — or by a server the user runs and
 enters the address of. Those services are used under the user's own account and
 their own terms; they are not redistributed with, or part of, this software.
+
+### The Python packages in the folder `freefall`
+
+They come with Freefall, unmodified except that parts it never uses are left
+out. The licence text of each is in its `.dist-info` folder.
+
+| Licence | Packages |
+|---|---|
+| MIT | annotated-types, anyio, attrs, h11, httpx-sse, jsonschema, jsonschema-specifications, mcp, mss, pydantic, pydantic-core, pydantic-settings, PyJWT, referencing, rpds-py, typing-inspection |
+| BSD-3-Clause | click, httpcore, httpx, idna, pycparser, python-dotenv, sse-starlette, starlette, uvicorn, websockets |
+| Apache-2.0 | msgpack, python-multipart, python-socks |
+| Apache-2.0 or BSD-3-Clause | cryptography (with OpenSSL, Apache-2.0) |
+| MIT-0 | cffi |
+| MIT-CMU | Pillow |
+| MPL-2.0 | [certifi](https://github.com/certifi/python-certifi), source at that address |
+| PSF-2.0 | typing_extensions, pywin32 |
 
 ### Local models, downloaded on request
 

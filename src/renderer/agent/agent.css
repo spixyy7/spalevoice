@@ -173,6 +173,7 @@
   transition: background-color 160ms ease-out;
 }
 .ag-no { background: color-mix(in srgb, var(--ag-ink) 7%, transparent); }
+.ag-always { margin-left: -5px; background: color-mix(in srgb, var(--ag-ink) 7%, transparent); }
 .ag-yes { margin-left: -5px; color: var(--ag-canopy); }
 .ag-text:hover { background: color-mix(in srgb, var(--ag-ink) 14%, transparent); }
 

@@ -360,6 +360,28 @@ pub fn dispatch(
 
         // ── version ───────────────────────────────────────────────────────────
         "updateGet" => json!({ "version": env!("CARGO_PKG_VERSION") }),
+        "updateCheck" => crate::update::check(),
+        "updateInstall" => {
+            let progress = |percent: u32| {
+                if let Some(e) = app.try_state::<std::sync::Arc<crate::events::Events>>() {
+                    e.emit_to(crate::panels::SETTINGS, "update:progress", json!({ "percent": percent }));
+                }
+            };
+            match crate::update::install(&progress) {
+                Ok(started) => {
+                    if started {
+                        // The answer reaches the window first, then the installer finds nothing to close.
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(900));
+                            app.exit(0);
+                        });
+                    }
+                    json!({ "ok": started })
+                }
+                Err(error) => json!({ "ok": false, "error": error }),
+            }
+        }
 
         // ── local models ──────────────────────────────────────────────────────
         "modelsSystem" => serde_json::to_value(crate::localmodel::system_check())
@@ -445,7 +467,9 @@ pub fn dispatch(
         "agentApps" => json!(crate::agent::open_apps()),
         "agentState" => crate::agent::plate_state(),
         "agentAnswer" => {
-            crate::agent::answer(app, &s(args, 0), b(args, 1));
+            use crate::agent::Reply;
+            let reply = if !b(args, 1) { Reply::No } else if b(args, 2) { Reply::Always } else { Reply::Yes };
+            crate::agent::answer(app, &s(args, 0), reply);
             Value::Null
         }
         "agentStop" => {

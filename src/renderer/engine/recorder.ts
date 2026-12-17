@@ -15,16 +15,22 @@
  *    refuses do we resample ourselves — and then through an anti-aliasing FIR,
  *    because plain linear interpolation folds 8–24 kHz energy back into the
  *    speech band and smears consonants (the old behavior).
- * 2. BROWSER DSP. echoCancellation / noiseSuppression / autoGainControl are
- *    tuned for telephony intelligibility, not for ASR — they gate quiet speech
- *    and distort spectra. They are now OFF unconditionally, and the setting
- *    that used to switch them on drives our own denoiser instead (see dsp.ts).
+ * 2. BROWSER DSP. noiseSuppression / autoGainControl are tuned for telephony
+ *    intelligibility, not for ASR — they gate quiet speech and distort spectra.
+ *    They are OFF unconditionally, and the setting that used to switch them on
+ *    drives our own denoiser instead (see dsp.ts). Echo cancelling is the one
+ *    exception, in its form that takes out everything this computer plays:
+ *    nothing downstream can tell a song's singer from the person speaking.
  * 3. LEVEL. With AGC off we do our own DC removal + gentle RMS normalization,
  *    so a quiet mic doesn't hand the model a whisper. It is measured over the
  *    part of the utterance that was actually speech, so a segment of room tone
  *    is never amplified up to speaking volume.
  * 4. SEGMENTATION. Hysteresis on the VAD threshold keeps trailing unstressed
  *    syllables inside the utterance instead of clipping them off.
+ * 5. MUSIC. Loudness cannot tell a song from a sentence: while music played the
+ *    gate stayed open, no pause was ever found, and nothing was recognised
+ *    until it stopped. A small network answers "is that a voice" (vad.ts), and
+ *    the gate follows it. Without its weights the gate goes by loudness alone.
  *
  * ── What "noise suppression" actually means here ────────────────────────────
  * Three of the four pieces are unconditional, because they are strictly better
@@ -48,6 +54,7 @@
 
 import type { MicSensitivity, NoiseSuppression } from '../../shared/types';
 import { DENOISE_LIGHT, DENOISE_STRONG, SpeechBand, denoiseSegment } from './dsp';
+import { VoiceDetector } from './vad';
 
 export interface MicOptions {
   deviceId?: string;
@@ -55,6 +62,10 @@ export interface MicOptions {
   noiseSuppression?: NoiseSuppression;
   /** How much energy it takes to open a segment. */
   sensitivity?: MicSensitivity;
+  /** Weights of the voice detector. Without them loudness alone decides. */
+  voiceModel?: ArrayBuffer | null;
+  /** Take what this computer plays out of the microphone, where that is possible. */
+  removePcSound?: boolean;
   /** Stop the session after this many ms of unbroken silence. 0 = never. */
   autoStopMs?: number;
   onSegment: (samples: Float32Array) => void;
@@ -147,6 +158,20 @@ const FLOOR_BIAS = 1.4;
 const MIN_VOICED_MS = 180;
 /** …and the loudest part of it must stand this far above the room. */
 const MIN_SEGMENT_SNR = 2.0;
+/** How sure the voice detector has to be. Sure of a voice, it opens the gate
+ *  however loud the room is, once the sound clears half the sensitivity floor;
+ *  half sure, the loudness has to agree. Measured on English, Serbian and
+ *  Chinese, spoken and whispered, alone and under music up to 5 dB louder, and
+ *  on the music alone. */
+const VOICE_SURE = 0.6;
+const VOICE_MAYBE = 0.4;
+/** The part of the sensitivity floor that a sure voice has to clear. Taking the
+ *  computer's music out takes up to 15 dB of the voice over it along, and the
+ *  full floor then cut off the beginnings of sentences. */
+const VOICE_FLOOR = 0.5;
+/** What a segment needs of it: two frames, so that one stray moment in a song
+ *  does not go to the model, and the shortest "ne" does. */
+const MIN_DETECTED_MS = 120;
 /** Target RMS for the normalizer (~-23 dBFS) — comfortable speech level. */
 const TARGET_RMS = 0.07;
 const MAX_GAIN = 8;
@@ -342,6 +367,7 @@ export class MicRecorder {
   /** Speech-band detector. Rebuilt with the graph, because a biquad's state is
    *  only meaningful for one continuous stream. */
   private band: SpeechBand | null = null;
+  private voice: VoiceDetector | null = null;
 
   private seg: Float32Array[] = [];
   private segMs = 0;
@@ -393,18 +419,19 @@ export class MicRecorder {
   }
 
   async start(): Promise<void> {
+    this.stopped = false;
     // Raw capture, always: the browser DSP chain is tuned for calls, not ASR,
     // and what it does to quiet speech cannot be undone downstream. Cleaning up
     // the room is our job now, and we do it where we can measure it.
     const audio: MediaTrackConstraints = {
-      echoCancellation: false,
+      echoCancellation: (this.opts.removePcSound && (await canRemovePcSound(this.opts.deviceId)) ? 'all' : false) as boolean,
       noiseSuppression: false,
       autoGainControl: false,
       channelCount: 1,
     };
     if (this.opts.deviceId) audio.deviceId = { exact: this.opts.deviceId };
 
-    this.stopped = false;
+    if (this.stopped) return;
     // TIMED, because opening the microphone is the only thing between pressing
     // the hotkey and the app listening, and "it feels slow" is not something
     // anybody can act on. The host forwards [recorder] lines into its own log,
@@ -449,6 +476,7 @@ export class MicRecorder {
     this.autoStopped = false;
     this.noiseFloor = this.baseThreshold;
     this.band = new SpeechBand(this.sampleRate, frameSize);
+    this.voice = this.opts.voiceModel ? new VoiceDetector(this.opts.voiceModel) : null;
     this.levels = new Float32Array(Math.max(8, Math.round(FLOOR_WINDOW_MS / this.frameMs)));
     this.levelAt = 0;
     this.levelCount = 0;
@@ -517,6 +545,7 @@ export class MicRecorder {
     // desk bump and keyboard click, and every one of those was uploaded for the
     // model to write a sentence onto.
     const rms = this.band ? this.band.rms(frame) : rawRms(frame);
+    const voice = this.voice ? (this.voice.feed(resample(frame, this.sampleRate)) ?? 0) : null;
 
     this.trackNoiseFloor(rms);
 
@@ -541,11 +570,16 @@ export class MicRecorder {
     // Hysteresis: it takes more energy to START talking than to KEEP talking, so
     // unstressed word endings stay inside the utterance.
     const threshold = this.speaking ? startThreshold * RELEASE_RATIO : startThreshold;
-    const isSpeech = rms > threshold;
+    // A detected voice only has to clear the sensitivity floor: over music, the
+    // room's own level says nothing about whether somebody is speaking.
+    const floor = this.baseThreshold * VOICE_FLOOR * (this.speaking ? RELEASE_RATIO : 1);
+    const isSpeech = voice === null
+      ? rms > threshold
+      : (voice >= VOICE_SURE && rms > floor) || (voice >= VOICE_MAYBE && rms > threshold);
     // The strict test, used only as evidence about the segment. A frame that
     // only cleared the release threshold is a trailing syllable, not proof that
     // anybody spoke.
-    const isVoiced = rms > startThreshold;
+    const isVoiced = voice === null ? rms > startThreshold : voice >= VOICE_SURE && rms > this.baseThreshold * VOICE_FLOOR;
 
     this.opts.onMicLevel?.(Math.max(0, Math.min(1, rms / (startThreshold * 3))));
 
@@ -634,7 +668,9 @@ export class MicRecorder {
     // second of sustained speech-band energy behind them. Throwing these away
     // here is what stops the model being handed room tone and inventing a
     // sentence for it — and the upload is what would have been billed.
-    if (voicedMs < MIN_VOICED_MS || peak < floor * MIN_SEGMENT_SNR) {
+    // A detected voice needs no such proof from its loudness, and over music it
+    // could not give it.
+    if (this.voice ? voicedMs < MIN_DETECTED_MS : voicedMs < MIN_VOICED_MS || peak < floor * MIN_SEGMENT_SNR) {
       console.log(`[recorder] dropped a segment with no speech in it (voiced ${Math.round(voicedMs)}ms, peak/floor ${(peak / (floor || 1e-9)).toFixed(1)})`);
       return;
     }
@@ -687,6 +723,7 @@ export class MicRecorder {
       this.flush();
     }
     this.muted = on;
+    this.voice?.reset();
     this.stream?.getTracks().forEach((t) => { t.enabled = !on; });
     this.preRoll = [];
     this.preRollMs = 0;
@@ -723,12 +760,38 @@ export class MicRecorder {
     if (this.ctx) { this.ctx.close().catch(() => { /* noop */ }); this.ctx = null; }
     if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
     this.band = null;
+    this.voice = null;
     this.preRoll = [];
     this.preRollMs = 0;
     this.seg = [];
     this.segMs = 0;
     this.speaking = false;
   }
+}
+
+/** Inputs that ARE what the computer plays. Taking that out leaves nothing. */
+const LOOPBACK = /stereo ?mi|what u hear|wave out mix|loopback|cable output|mixage st|立体声混音/i;
+
+let inputs: Promise<MediaDeviceInfo[]> | null = null;
+
+/** Whether this engine can take the computer's own sound out of that microphone.
+ *
+ *  Asked first, because an engine that only knows on and off reads 'all' as
+ *  "on" and cleans the microphone for telephony instead. The list is kept, so
+ *  that a start does not wait for it, until a device comes or goes. */
+export async function canRemovePcSound(deviceId?: string): Promise<boolean> {
+  const media = navigator.mediaDevices;
+  if (!inputs) {
+    media.addEventListener('devicechange', () => { inputs = null; }, { once: true });
+    inputs = media.enumerateDevices().then((all) => all.filter((d) => d.kind === 'audioinput'));
+  }
+  let list: MediaDeviceInfo[];
+  try { list = await inputs; } catch { list = []; }
+  const mic = list.find((d) => d.deviceId === (deviceId || 'default')) ?? list[0];
+  // Nameless: the page has no right to the microphone yet. Ask again next time.
+  if (!mic?.label) { inputs = null; return false; }
+  const can = (mic as InputDeviceInfo).getCapabilities?.().echoCancellation as unknown[] | undefined;
+  return !!can?.includes('all') && !LOOPBACK.test(mic.label);
 }
 
 /** A running audio context at 16 kHz.

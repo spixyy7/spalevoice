@@ -174,7 +174,7 @@ export const AgentApp: React.FC = () => {
   const heard = busy || phase === 'listening' ? p?.heard : '';
   const said = {
     heard: heard || '',
-    next: q ? (q.say ? t(lang, 'agent.plate.say', { yes: q.say[0], no: q.say[1] }) : '')
+    next: q ? (q.say ? t(lang, q.always ? 'agent.plate.say.always' : 'agent.plate.say', { yes: q.say[0], no: q.say[1], always: q.say[2] ?? '' }) : '')
       : busy && p?.next ? t(lang, 'agent.plate.next', { text: p.next }) : '',
     reply: q ? noteIn(q.what)?.note ?? '' : !heard && fresh && !busy ? ending || '' : '',
   };
@@ -231,7 +231,7 @@ export const AgentApp: React.FC = () => {
 
   if (!p) return null;
 
-  const answer = (yes: boolean) => q && window.spaleVoice?.agentAnswer?.(q.id, yes);
+  const answer = (yes: boolean, always = false) => q && window.spaleVoice?.agentAnswer?.(q.id, yes, always);
   const round = (label: string, act: () => void, icon: React.ReactNode, key: string, more = '') => (
     <button key={key} type="button" className={`ag-round${more}`} title={label} aria-label={label} onClick={act}>{icon}</button>
   );
@@ -253,6 +253,7 @@ export const AgentApp: React.FC = () => {
               <span className="ag-word ag-step">{stepInWords(lang, q.what)}</span>
               <i className="ag-line" />
               <button type="button" className="ag-text ag-no" onClick={() => answer(false)}>{t(lang, 'agent.plate.no')}</button>
+              {q.always && <button type="button" className="ag-text ag-always" onClick={() => answer(true, true)}>{t(lang, 'agent.always')}</button>}
               <button type="button" className="ag-text ag-yes" onClick={() => answer(true)}>{t(lang, 'agent.plate.yes')}</button>
             </div>
           ) : (

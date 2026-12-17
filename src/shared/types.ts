@@ -287,6 +287,8 @@ export interface AgentCheck {
   why?: string;
 }
 
+/** A step that is hard to take back: asked about, allowed beforehand, or refused. */
+export type AgentMay = 'ask' | 'always' | 'never';
 export type AgentEffort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** One of the person's own AIs. Its key is the host's to keep, by `id`. */
@@ -340,7 +342,7 @@ export interface AgentPlate {
   /** How many requests have ended. A new number is a new reply. */
   ends: number;
   /** `say`: the two words it can be answered with, while the microphone is open. */
-  question: { id: string; what: string; seconds: number; say?: [string, string] } | null;
+  question: { id: string; what: string; seconds: number; always?: boolean; say?: [string, string, string?] } | null;
 }
 
 export interface UserSettings {
@@ -387,6 +389,10 @@ export interface UserSettings {
   /** How much energy it takes to open a segment. Raise it in a noisy room, lower
    *  it for a quiet voice or a far-away mic. */
   micSensitivity: MicSensitivity;
+  /** Take what this computer plays (music, a video, a call) out of the
+   *  microphone, where the browser engine can. Off for somebody who dictates
+   *  what comes out of the speakers. */
+  removePcSound: boolean;
 
   // ── Floating cloud ──
   cloudEnabled: boolean;
@@ -435,12 +441,13 @@ export interface UserSettings {
   agentEnabled: boolean;
   agentAi: 'claude' | 'chatgpt' | 'other';
   // Each AI keeps its own choices while another one is in use. An effort is
-  // how long it thinks; '' leaves it to the AI. `plan` is what the AI's own
-  // program is signed in with, `key` an API key, which the host keeps.
+  // how long it thinks; '' leaves it to the AI. `cli` is the AI's own program
+  // just as it is set up on this computer, `plan` the same program on the plan
+  // one signs in with here, `key` an API key, which the host keeps.
   agentModel: 'haiku' | 'sonnet' | 'opus';
   agentEffort: AgentEffort;
-  agentAccess: 'plan' | 'key';
-  agentChatgptAccess: 'plan' | 'key';
+  agentAccess: 'cli' | 'plan' | 'key';
+  agentChatgptAccess: 'cli' | 'plan' | 'key';
   /** ChatGPT's model on the plan; '' leaves it to the plan. */
   agentChatgptModel: string;
   agentChatgptEffort: AgentEffort;
@@ -465,8 +472,16 @@ export interface UserSettings {
   agentHands: 'app' | 'screen';
   /** Windows' orange frame around what the AI is looking at. */
   agentFrame: boolean;
+  /** An arrow that goes where the AI presses, a moment before it does. */
+  agentArrow: boolean;
+  /** Its colour, `#RRGGBB`: one of ARROW_PRESETS or one of their own. */
+  agentArrowColor: string;
+  /** The colours the person added, oldest first. */
+  agentArrowColors: string[];
   /** May it go to another app, or open one? */
   agentSwitch: boolean;
+  /** Whether it asks before it goes to one the person did not name. */
+  agentSwitchAsk: boolean;
   agentAppsMode: 'any' | 'listed';
   agentApps: string[];
   agentBlockedApps: string[];
@@ -475,9 +490,11 @@ export interface UserSettings {
   agentType: boolean;
   agentKeys: boolean;
   agentScroll: boolean;
-  agentSend: 'ask' | 'never';
-  agentDelete: 'ask' | 'never';
-  agentPay: 'ask' | 'never';
+  agentSend: AgentMay;
+  agentDelete: AgentMay;
+  agentPay: AgentMay;
+  /** Every other step it would ask about. */
+  agentOther: AgentMay;
   agentMaxMinutes: number;
 
   // ── History ──
@@ -526,6 +543,15 @@ export interface HistoryEntry {
   lang: DictationLang;
   ts: number;     // epoch ms
   chars: number;
+}
+
+/** What GitHub said about the newest release, or why it could not be asked. */
+export interface UpdateCheck {
+  version: string;
+  newest?: string;
+  newer?: boolean;
+  bytes?: number;
+  error?: string;
 }
 
 // ─── Preload bridge surface (window.spaleVoice) ──────────────────────────────
@@ -640,6 +666,12 @@ export interface SpaleVoiceApi {
   resetCloudPosition: () => void;
   /** Which version this is. */
   updateGet: () => Promise<{ version: string }>;
+  /** Ask GitHub for the newest release. Only when the person presses the button. */
+  updateCheck: () => Promise<UpdateCheck>;
+  /** Download it and start its installer, which closes SpaleVoice. `ok: false`
+   *  without an error: there was nothing newer. */
+  updateInstall: () => Promise<{ ok: boolean; error?: string }>;
+  onUpdateProgress: (cb: (p: { percent: number }) => void) => () => void;
 
   // ── local models ──
   modelsSystem: () => Promise<SystemCheck>;
@@ -698,7 +730,7 @@ export interface SpaleVoiceApi {
   /** The rectangles ([x, y, w, h]) the pill is drawn in; the rest of its
    *  window takes no clicks. */
   agentArea: (rects: number[][]) => void;
-  agentAnswer: (id: string, yes: boolean) => void;
+  agentAnswer: (id: string, yes: boolean, always?: boolean) => void;
   agentStop: () => void;
   agentMute: () => void;
   agentDismiss: () => void;

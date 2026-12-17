@@ -52,7 +52,7 @@ const MOCK = `
     model: 'gpt-transcribe', serverUrl: '', serverModel: '', serverId: '', servers: [],
     language: 'sr-en', micId: '', recordingMode: 'toggle',
     removeFillers: true, fillerStock: true, fillerWords: ['basically', 'okay so', 'right'], autoPunctuation: true, autoStopSeconds: 0,
-    customVocabulary: '', contextCarryover: true, noiseSuppression: 'off', micSensitivity: 'medium',
+    customVocabulary: '', contextCarryover: true, noiseSuppression: 'off', micSensitivity: 'medium', removePcSound: true,
     cloudEnabled: true, cloudAlwaysOnTop: true, cloudAutoHide: false, cloudSize: 1,
     cloudPosition: 'custom', cloudDisplay: 'primary', cloudDisplayKey: '',
     outputMode: 'insert', pressEnterAfter: false, addSpaceAfter: true,
@@ -62,9 +62,9 @@ const MOCK = `
     hotkeyCancel: ['Escape'], hotkeyAgent: ['Control+Alt+J'], hotkeyAgentMute: ['Control+Alt+M'], hotkeyAgentStop: ['Control+Alt+X'],
     agentTalk: false, agentPause: 2,
     agentEnabled: true, agentAi: 'claude', agentModel: 'sonnet', agentCommand: '', agentAccess: 'plan', agentChatgptAccess: 'plan', agentChatgptModel: '', agentChatgptEffort: 'low', agentOpenaiModel: '', agentOpenaiEffort: '', agentAis: [], agentAiId: '', agentMemory: true, agentNotes: [],
-    agentEffort: '', agentSight: 'app', agentHands: 'app', agentFrame: false, agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
+    agentEffort: '', agentSight: 'app', agentHands: 'app', agentFrame: false, agentArrow: true, agentArrowColor: '#4C8DFF', agentArrowColors: ['#12AB9F', '#FFD23F', '#C2410C'], agentSwitch: true, agentAppsMode: 'any', agentApps: ['Excel'], agentBlockedApps: ['1Password', 'Bitwarden', 'KeePass', 'WindowsTerminal', 'powershell'],
     agentPictures: true, agentPress: true, agentType: true, agentKeys: true, agentScroll: true,
-    agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentMaxMinutes: 2,
+    agentSend: 'ask', agentDelete: 'ask', agentPay: 'never', agentOther: 'ask', agentSwitchAsk: true, agentMaxMinutes: 2,
     hotkeyProfiles: [{ id: 'p1', name: '', hotkeys: {} }], hotkeyProfileId: 'p1',
     cueSound: 'minimal', uiLanguage: 'en', startOnStartup: false, launchMinimized: false,
     saveHistory: true, theme: 'system', launchAtLogin: false, showSplash: true,
@@ -199,7 +199,7 @@ const MOCK = `
       next: qs.get('next') || '',
       text: over === 'done' ? 'The total is 18,420. It is in B14, and the sheet is on its way to Ana.' : '',
       why: over === 'note' ? 'blocked' : over === 'failed' ? (qs.get('why') || 'time') : '',
-      question: phase === 'question' ? { id: 'q1', what: qs.get('what') || 'press button "Send"', seconds: 60, ...(talk ? { say: ['allow', 'decline'] } : {}) } : null,
+      question: phase === 'question' ? { id: 'q1', what: qs.get('what') || 'press button "Send"', seconds: 60, always: !qs.get('what'), ...(talk ? { say: ['allow', 'decline', 'always allow'] } : {}) } : null,
     };
   };
   window.spaleVoice = new Proxy({
@@ -319,6 +319,9 @@ const MOCK = `
     ]),
     onDisplaysChanged: off,
     updateGet: async () => ({ version: '1.15.9' }),
+    updateCheck: async () => ({ version: '1.15.9', newest: '1.16.0', newer: true, bytes: 27080125 }),
+    updateInstall: async () => new Promise(() => {}),
+    onUpdateProgress: (cb) => { setTimeout(() => cb({ percent: 43 }), 900); return noop; },
     modelsScanStatus: async () => ({ running: false, at: 0, folders: 0, models: 0, engine: false, partial: false, others: [] }),
 
     onOnboardingGoto: off,

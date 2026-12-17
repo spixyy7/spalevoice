@@ -44,5 +44,8 @@ src-tauri/gen/
 # The renderer build, copied in by the build script. Generated, not authored.
 src-tauri/dist/
 
+# Freefall, fetched by scripts/get-freefall.mjs.
+src-tauri/freefall/
+
 # Isolated native release builds and private verification records.
 local-build/

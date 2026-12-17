@@ -1824,5 +1824,51 @@ ol.sv-mp-steps {
   .sv-ai-what { flex-wrap: wrap; }
   .sv-ai-about { margin-left: 0; }
 }
+/* The arrow's colours. */
+.sv-arrows { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px; }
+.sv-arrows-line { width: 1px; height: 16px; margin: 0 3px; background: var(--sv-rule); }
+.sv-arrow {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1.5px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--sv-ink-dim);
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.sv-arrow:hover { background: var(--sv-hover); color: var(--sv-ink); }
+.sv-arrow.on { border-color: var(--sv-ink); background: var(--sv-hover); }
+.sv-arrow-own { position: relative; display: flex; }
+.sv-arrow-x {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1.5px solid var(--sv-panel);
+  border-radius: 50%;
+  background: var(--sv-ink);
+  color: var(--sv-chassis);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.sv-arrow-own:hover .sv-arrow-x, .sv-arrow-own:focus-within .sv-arrow-x { opacity: 1; }
+.sv-arrow-x:hover { background: var(--sv-over-ink); }
+.sv-arrow-add { border: 1.5px dashed var(--sv-rule); }
+.sv-arrow-add:hover { border-color: var(--sv-ink-faint); }
+.sv-arrow-add.on { border-style: solid; }
+.sv-arrow-add:focus-within { outline: 2px solid var(--sv-ink); outline-offset: 2px; }
+/* The browser's own colour input: there, over the whole tile, and not seen. */
+.sv-arrow-add input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+
 .sv-agent-note { padding: 12px 0 14px; border-top: 1px solid var(--sv-rule-soft); }
 @media (max-width: 680px) { .sv-nav-item > .sv-nav-tag { display: none; } }
